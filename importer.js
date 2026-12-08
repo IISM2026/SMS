@@ -263,7 +263,7 @@ export function buildImportPlan(parsed, existing, options = {}) {
   const touchedSubjects = new Set(subjectNames.map((x) => x.name));
   for (const name of touchedSubjects) {
     const s = subjByName.get(name);
-    addOp('subjects', s.SubjectID, { SubjectID: s.SubjectID, Name: s.Name, Groups: s.Groups || {}, ExamPapers: s.ExamPapers && s.ExamPapers.length ? s.ExamPapers : ['Paper 1'] });
+    addOp('subjects', s.SubjectID, { SubjectID: s.SubjectID, Name: s.Name, Groups: s.Groups || {}, ExamPapers: s.ExamPapers && s.ExamPapers.length ? s.ExamPapers : ['Paper 1'], ExamPapersByGrade: s.ExamPapersByGrade || {} });
   }
   const subjList = [...subjByName.values()];
   const subjectIdByName = Object.fromEntries(subjList.map((s) => [s.Name, s.SubjectID]));

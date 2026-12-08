@@ -191,6 +191,54 @@ export function requirementsFor(grade, stream, ie = false) {
   return { mode: 'none', stream: '', core: [], slots: [], standard: 0, ie: false };
 }
 
+/**
+ * Subjects the school offers to a grade, taken from the curriculum rules above:
+ * Grades 7-9 = standard core + every track choice (+ the Intensive English subjects);
+ * Grades 10-11 = everything in the Science and Humanities streams.
+ * Returns subject NAMES in the school's standard order.
+ */
+export function subjectsOfferedToGrade(grade) {
+  grade = Number(grade);
+  const names = new Set();
+  const take = (req) => { req.core.forEach((n) => names.add(n)); req.slots.forEach((sl) => sl.options.forEach((n) => names.add(n))); };
+  if (grade >= 7 && grade <= 9) {
+    take(requirementsFor(grade, STREAM.LOWER, false));
+    IE_SUBJECTS.forEach((n) => names.add(n));
+  } else if (grade >= 10 && grade <= 11) {
+    take(requirementsFor(grade, STREAM.SCIENCE));
+    take(requirementsFor(grade, STREAM.HUMANITIES));
+  }
+  const order = DEFAULT_SUBJECTS.map(([, n]) => n);
+  return [...names].sort((a, b) => {
+    const ia = order.indexOf(a), ib = order.indexOf(b);
+    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+  });
+}
+
+/* ---------- Exam papers (different for every grade) ---------- */
+
+/** Subjects that have no exam paper at all. */
+export const NO_PAPER_SUBJECTS = ['Quran', "Iqra'", 'Tahfiz'];
+export const hasNoPaper = (sub) => !!sub && NO_PAPER_SUBJECTS.some((n) => loose(n) === loose(sub.Name));
+
+/**
+ * Exam papers of a subject in one grade.
+ *  - Quran, Iqra' and Tahfiz: none (unless a paper was added on purpose).
+ *  - Default: ONE paper, chosen automatically.
+ *  - Extra papers are stored per grade in subject.ExamPapersByGrade = { "10": ["Paper 1", "Paper 2"] }.
+ *  - Older data: a flat ExamPapers list with several papers is read as the Grade 10-11 papers.
+ */
+export function papersFor(sub, grade) {
+  if (!sub) return [];
+  const by = sub.ExamPapersByGrade || {};
+  const own = by[String(Number(grade))];
+  if (Array.isArray(own) && own.length) return own.filter(Boolean);
+  if (hasNoPaper(sub)) return [];
+  const legacy = (sub.ExamPapers || []).filter(Boolean);
+  if (legacy.length > 1 && Number(grade) >= 10) return legacy;
+  return ['Paper 1'];
+}
+
 /** Effective stream of a student (student's own value, else class value, else Lower for 7-9). */
 export function effectiveStream(student, classDoc) {
   const g = Number(student.Grade ?? gradeOfClass(student.Class));
@@ -297,8 +345,16 @@ export function buildContext(state) {
   state.subjects.forEach((s) => { subjectById[s.SubjectID] = s; subjectByName[s.Name] = s; });
   const studentById = {};
   state.students.forEach((s) => { studentById[s.StudentID] = s; });
+  const studentsByClass0 = {};
+  state.students.forEach((s) => { (studentsByClass0[s.Class] ||= []).push(s); });
+  // Every class is also a venue. Its default capacity is the number of students in the class.
+  // A venue saved with the same ID (to override the capacity or name) wins.
   const venueById = {};
-  state.venues.forEach((v) => { venueById[v.VenueID] = v; });
+  state.classes.forEach((cl) => {
+    const n = (studentsByClass0[cl.ClassID] || []).length;
+    venueById[cl.ClassID] = { VenueID: cl.ClassID, Name: `Class ${cl.ClassID}`, SeatingCapacity: n || Number(cl.Capacity) || 0, IsClass: true, Virtual: true };
+  });
+  state.venues.forEach((v) => { venueById[v.VenueID] = { ...v, IsClass: !!(classById[v.VenueID]), Virtual: false }; });
   const examById = {};
   state.exams.forEach((e) => { examById[e.ExamID] = e; });
 
@@ -324,8 +380,8 @@ export function buildContext(state) {
     state, staffByCode, classById, subjectById, subjectByName, studentById, venueById, examById, evals,
     groupAssign, classAssign
   };
-  ctx.studentsByClass = {};
-  state.students.forEach((s) => { (ctx.studentsByClass[s.Class] ||= []).push(s); });
+  ctx.studentsByClass = studentsByClass0;
+  ctx.allVenues = Object.values(venueById).sort((a, b) => natCompare(a.IsClass ? 'zz' + a.VenueID : a.Name || a.VenueID, b.IsClass ? 'zz' + b.VenueID : b.Name || b.VenueID));
   return ctx;
 }
 
@@ -647,5 +703,101 @@ export function enrolmentFromString(s) {
     if (i < 1) continue;
     out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
   }
+  return out;
+}
+
+/* =====================================================================
+   Teaching timetable (periods x days), modelled on the school's aSc
+   teacher timetables: periods 0-9, Monday to Friday.
+   ===================================================================== */
+
+export const TT_DAYS = [
+  { id: 'Mo', name: 'Monday' }, { id: 'Tu', name: 'Tuesday' }, { id: 'We', name: 'Wednesday' },
+  { id: 'Th', name: 'Thursday' }, { id: 'Fr', name: 'Friday' }
+];
+
+/** Monday to Thursday period times. */
+const TT_BASE = [
+  ['08:30', '08:45'], ['08:45', '09:45'], ['09:45', '10:45'], ['10:45', '11:15'], ['11:15', '12:15'],
+  ['12:15', '13:15'], ['13:15', '14:15'], ['14:15', '15:15'], ['15:15', '16:15'], ['16:15', '16:30']
+];
+/** Friday is a short day with 30-minute periods. */
+const TT_FRIDAY = [
+  ['08:30', '08:45'], ['09:15', '09:45'], ['09:45', '10:15'], ['10:15', '10:45'], ['10:45', '11:15'],
+  ['11:15', '11:45'], ['11:45', '12:15'], ['12:15', '12:45'], null, null
+];
+export const TT_PERIOD_NUMBERS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+/**
+ * Time, length and kind of one period on one day.
+ * kind: 'lesson' (can be filled) | 'break' (Mon-Thu period 3, Fri period 4) | 'none' (no school, Friday 8-9)
+ */
+export function periodInfo(day, n) {
+  const fri = day === 'Fr';
+  const t = (fri ? TT_FRIDAY : TT_BASE)[n];
+  if (!t) return { start: '', end: '', mins: 0, kind: 'none' };
+  const mins = toMin(t[1]) - toMin(t[0]);
+  const isBreak = fri ? n === 4 : n === 3;
+  return { start: t[0], end: t[1], mins, kind: isBreak ? 'break' : 'lesson' };
+}
+
+export const slotDocId = (teacher, day, period) => docId(`${teacher}__${day}${period}`);
+
+/** Stable key of a teaching assignment (the same value as its document id). */
+export function entryFromAssignment(a, classIds) {
+  const cls = a.Class ? normalizeClassId(a.Class, classIds) : '';
+  return {
+    AssignmentId: a.id || '', SubjectID: a.SubjectID, Grade: Number(a.Grade) || gradeOfClass(cls) || null,
+    Class: cls, Group: a.Group || '', Venue: a.Venue || (cls || '')
+  };
+}
+
+/** Short text for a timetable entry, e.g. "10G ISL" or "Gr 9 MAT grp 01". */
+export function entryLabel(e) {
+  const who = e.Class ? e.Class : `Gr ${e.Grade || '?'}${e.Group ? ' grp ' + e.Group : ''}`;
+  return `${e.SubjectID} - ${who}`;
+}
+
+/** Map `${Day}${Period}` -> slot doc for one teacher. */
+export function slotsOfTeacher(slots, code) {
+  const m = {};
+  slots.forEach((s) => { if (s.TeacherCode === code) m[`${s.Day}${s.Period}`] = s; });
+  return m;
+}
+
+/** Number of lessons (filled slots) per day. */
+export function lessonsPerDay(slotMap) {
+  const out = {};
+  TT_DAYS.forEach((d) => { out[d.id] = 0; });
+  Object.values(slotMap).forEach((s) => { if ((s.Entries || []).length) out[s.Day] = (out[s.Day] || 0) + 1; });
+  return out;
+}
+
+/** Slots where 2+ different teachers use the same venue in the same period. */
+export function timetableVenueClashes(slots) {
+  const by = {};
+  slots.forEach((s) => (s.Entries || []).forEach((e) => {
+    if (!e.Venue) return;
+    const k = `${s.Day}${s.Period}|${e.Venue}`;
+    (by[k] ||= new Set()).add(s.TeacherCode);
+  }));
+  const out = [];
+  Object.entries(by).forEach(([k, set]) => { if (set.size > 1) { const [slot, venue] = k.split('|'); out.push({ slot, venue, teachers: [...set].sort(natCompare) }); } });
+  return out;
+}
+
+/**
+ * Compare up to 5 teachers. Returns { 'Mo1': { free:[codes], busy:[codes], all: boolean } }
+ * for every period that is a lesson period on that day.
+ */
+export function compareTimetables(slots, codes) {
+  const maps = Object.fromEntries(codes.map((c) => [c, slotsOfTeacher(slots, c)]));
+  const out = {};
+  TT_DAYS.forEach((d) => TT_PERIOD_NUMBERS.forEach((n) => {
+    if (periodInfo(d.id, n).kind !== 'lesson') return;
+    const free = [], busy = [];
+    codes.forEach((c) => { const s = maps[c][`${d.id}${n}`]; ((s && (s.Entries || []).length) ? busy : free).push(c); });
+    out[`${d.id}${n}`] = { free, busy, all: codes.length > 0 && busy.length === 0 };
+  }));
   return out;
 }

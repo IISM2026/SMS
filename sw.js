@@ -5,7 +5,7 @@
    - Firestore and sign-in traffic is never touched here; Firestore keeps its own offline cache.
    Bump CACHE_VERSION if you ever need to force every device to drop its old copy. */
 
-const CACHE_VERSION = 'iism-v3';
+const CACHE_VERSION = 'iism-v4';
 const SHELL = [
   './', './index.html', './style.css', './app.js', './rules-engine.js', './importer.js',
   './firebase-config.js', './manifest.webmanifest',

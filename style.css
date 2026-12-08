@@ -413,3 +413,113 @@ body.is-standalone { overscroll-behavior-y: contain; }
   .toolbar .cell-input:not(.grow) { flex-basis: 100%; }
   .tab { padding: 11px 10px; font-size: .88rem; }
 }
+
+/* =====================================================================
+   Amendment 3: sortable headers, grade-first subjects, timetable
+   ===================================================================== */
+
+/* click-to-sort column headers */
+.sort-btn { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font: inherit; font-weight: inherit; color: inherit; padding: 2px 0; user-select: none; }
+.sort-btn:hover { color: var(--teal-900); text-decoration: underline dotted; text-underline-offset: 3px; }
+.sort-btn:focus-visible { outline: 3px solid var(--gold-500); outline-offset: 2px; border-radius: 3px; }
+.sort-ind { display: inline-block; width: 0.8em; text-align: center; opacity: .35; font-size: .8em; }
+.sort-ind::before { content: "\2195"; }
+.sort-btn.sorted-asc .sort-ind, .sort-btn.sorted-desc .sort-ind { opacity: 1; color: var(--teal-700); }
+.sort-btn.sorted-asc .sort-ind::before { content: "\25B2"; }
+.sort-btn.sorted-desc .sort-ind::before { content: "\25BC"; }
+th.num .sort-btn { justify-content: flex-end; }
+
+/* subjects: choose a grade first */
+.lbl-inline { font-size: .9rem; white-space: nowrap; }
+.grade-pills { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.grade-fixed { padding: 8px 12px; background: var(--teal-50); border: 1px solid var(--line); border-radius: var(--radius); font-weight: 600; }
+table.data tr.row-class td:first-child { box-shadow: inset 3px 0 0 var(--teal-100); }
+
+/* timetable */
+.tt-modes .btn[aria-selected="true"] { font-weight: 700; }
+.tt-h3 { margin-top: 1.2rem; }
+.tt-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+.tt-grid { border-collapse: collapse; width: 100%; min-width: 940px; table-layout: fixed; background: #fff; }
+.tt-grid th, .tt-grid td { border: 1px solid #aebfbd; text-align: center; vertical-align: middle; padding: 0; }
+.tt-grid thead th { background: var(--teal-50); padding: 6px 2px; font-weight: 500; }
+.tt-corner { width: 74px; }
+.tt-sumh { width: 78px; font-size: .78rem; }
+.tt-pn { font-size: 1.25rem; font-weight: 600; line-height: 1.1; }
+.tt-pt { font-size: .72rem; color: var(--ink-2); white-space: nowrap; }
+.tt-pd { font-size: .68rem; color: var(--ink-2); }
+.tt-day { background: var(--teal-50); font-weight: 600; width: 74px; padding: 4px; }
+.tt-day-s { display: block; font-size: 1.1rem; }
+.tt-day-f { display: block; font-size: .66rem; color: var(--ink-2); font-weight: 500; }
+.tt-sum { font-size: 1.4rem; font-weight: 600; background: var(--teal-50); }
+.tt-cell { height: 84px; position: relative; }
+.tt-slot { all: unset; box-sizing: border-box; width: 100%; height: 100%; min-height: 84px; display: flex; flex-direction: column; justify-content: space-between; align-items: center; padding: 4px 3px; cursor: pointer; text-align: center; }
+.tt-slot:hover { background: var(--gold-100); }
+.tt-slot:focus-visible { outline: 3px solid var(--gold-500); outline-offset: -3px; }
+.tt-plus { margin: auto; font-size: 1.4rem; color: #b5c7c5; }
+.tt-slot:hover .tt-plus { color: var(--gold-500); }
+.tt-v { font-size: .66rem; color: var(--ink-2); line-height: 1.15; overflow-wrap: anywhere; }
+.tt-c { font-size: .78rem; font-weight: 700; line-height: 1.15; overflow-wrap: anywhere; margin: 2px 0; }
+.tt-s { font-size: .66rem; color: var(--ink-2); line-height: 1.15; overflow-wrap: anywhere; }
+.tt-own { display: block; font-size: .62rem; color: var(--ink-2); }
+.tt-filled { background: #f3faf8; }
+.tt-break { background: repeating-linear-gradient(135deg, #f1f3f3, #f1f3f3 6px, #e7eaea 6px, #e7eaea 12px); color: var(--ink-2); }
+.tt-brk { font-size: .72rem; letter-spacing: .04em; text-transform: uppercase; }
+.tt-none { background: #eef0f0; }
+.tt-clash { box-shadow: inset 0 0 0 2px var(--warn); }
+.tt-orphan { box-shadow: inset 0 0 0 2px var(--bad); }
+.tt-allfree { background: var(--ok-bg); color: var(--ok); }
+.tt-free-t { display: block; font-weight: 700; padding-top: 24px; }
+.tt-part { background: #fff; font-size: .74rem; color: var(--ink-2); }
+.tt-part.tt-dim { opacity: .35; }
+.tt-free-n { display: block; font-weight: 600; color: var(--ink); padding-top: 16px; }
+.tt-busy { display: block; font-size: .66rem; padding: 0 3px; overflow-wrap: anywhere; }
+.tt-cmp .tt-cell { height: 70px; }
+.chip-free { background: var(--ok-bg); color: var(--ok); }
+.tt-pick { max-height: 220px; overflow: auto; }
+.tt-bulk { max-height: 50vh; overflow: auto; }
+
+.tt-pick-row { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; margin: 6px 0; display: grid; grid-template-columns: 1fr minmax(150px, 220px); gap: 6px 12px; align-items: center; }
+.tt-pick-row.on { background: var(--teal-50); border-color: var(--teal-600); }
+.tt-pick-main { align-items: flex-start; }
+.tt-pick-main span { display: block; }
+.tt-warn { grid-column: 1 / -1; }
+.tt-warn:empty { display: none; }
+
+/* printed timetable: A4 landscape, in the layout of the school's own sheets */
+@page tt { size: A4 landscape; margin: 8mm; }
+.tt-sheet { page: tt; }
+.tt-sheet-head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #000; padding-bottom: 4px; margin-bottom: 6px; gap: 12px; }
+.tt-sheet-school { font-size: 15pt; font-weight: 800; letter-spacing: .01em; max-width: 60%; line-height: 1.15; }
+.tt-sheet-name { font-size: 22pt; font-weight: 800; text-align: right; line-height: 1.05; }
+.tt-sheet-name small { display: block; font-size: 10pt; font-weight: 500; }
+.tt-sheet-foot { display: flex; justify-content: space-between; font-size: 8.5pt; margin-top: 4px; color: #222; }
+#print-root .tt-sheet .tt-grid { min-width: 0; width: 100%; }
+#print-root .tt-sheet .tt-grid th, #print-root .tt-sheet .tt-grid td { border: 1px solid #000; }
+#print-root .tt-sheet .tt-grid thead th { background: #fff; padding: 3px 1px; }
+#print-root .tt-sheet .tt-cell { height: 21mm; padding: 2px; }
+#print-root .tt-sheet .tt-filled { background: #fff; display: table-cell; }
+#print-root .tt-sheet .tt-filled .tt-v, #print-root .tt-sheet .tt-filled .tt-c, #print-root .tt-sheet .tt-filled .tt-s { display: block; }
+#print-root .tt-sheet .tt-v { font-size: 6.5pt; color: #111; }
+#print-root .tt-sheet .tt-c { font-size: 8.5pt; margin: 3px 0; }
+#print-root .tt-sheet .tt-s { font-size: 6.5pt; color: #111; }
+#print-root .tt-sheet .tt-pn { font-size: 14pt; }
+#print-root .tt-sheet .tt-pt { font-size: 7.5pt; color: #000; }
+#print-root .tt-sheet .tt-pd { display: none; }
+#print-root .tt-sheet .tt-day-s { font-size: 14pt; font-weight: 500; }
+#print-root .tt-sheet .tt-day-f { display: none; }
+#print-root .tt-sheet .tt-sum { font-size: 16pt; background: #fff; }
+#print-root .tt-sheet .tt-break { background: #ececec; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+#print-root .tt-sheet .tt-none { background: #fff; }
+#print-root .tt-sheet .tt-brk { font-size: 6.5pt; }
+#print-root .tt-sheet .tt-own { font-size: 6pt; color: #000; }
+#print-root .tt-sheet .tt-day, #print-root .tt-sheet .tt-grid thead th, #print-root .tt-sheet .tt-sumh { background: #fff; }
+#print-root .tt-sheet { font-size: 9pt; }
+
+@media screen and (max-width: 720px) {
+  .tt-cell { height: 76px; }
+  .tt-grid { min-width: 860px; }
+  .grade-pills .btn { flex: 1 1 28%; }
+  .tt-pick-row { grid-template-columns: 1fr; }
+  .tt-corner, .tt-day { width: 56px; }
+  .tt-day-f { display: none; }
+}
