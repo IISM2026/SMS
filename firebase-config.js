@@ -14,15 +14,15 @@
    ===================================================================== */
 
 export const firebaseConfig = {
-  apiKey: 'YOUR_API_KEY',
-  authDomain: 'YOUR_PROJECT_ID.firebaseapp.com',
-  projectId: 'YOUR_PROJECT_ID',
-  storageBucket: 'YOUR_PROJECT_ID.firebasestorage.app',
-  messagingSenderId: 'YOUR_SENDER_ID',
-  appId: 'YOUR_APP_ID'
+  apiKey: "AIzaSyAls_-nDMobuqLurB_Kgxpk9iudYJG8lxE",
+  authDomain: "iism-data.firebaseapp.com",
+  projectId: "iism-data",
+  storageBucket: "iism-data.firebasestorage.app",
+  messagingSenderId: "705493146086",
+  appId: "1:705493146086:web:52dd8fda283d54acbc1e27"
 };
 
-export const ADMIN_EMAIL = 'your-admin-email@gmail.com';
+export const ADMIN_EMAIL = 'ahmadthesecretary@gmail.com';
 
 /* ===================== END OF EDITABLE BLOCK ======================= */
 
