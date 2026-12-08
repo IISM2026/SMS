@@ -325,11 +325,13 @@ export function teachersFor(ctx, student, subjectName, group) {
   if (!subj) return [];
   const out = [];
   const grade = Number(student.Grade ?? gradeOfClass(student.Class));
+  // A whole-class assignment is the default and always wins. Group teachers only apply
+  // to students whose class has no whole-class assignment for this subject.
+  const ca = (ctx.classAssign[`${subj.SubjectID}|${student.Class}`] || []).filter((a) => !a.Group);
+  if (ca.length) return uniq(ca.map((a) => a.TeacherCode).filter(Boolean));
   const ga = ctx.groupAssign[`${subj.SubjectID}|${grade}|${group}`];
   if (ga && ga.length) ga.forEach((a) => out.push(a.TeacherCode));
   else if (subj.Groups && subj.Groups[group]) out.push(subj.Groups[group]);
-  const ca = ctx.classAssign[`${subj.SubjectID}|${student.Class}`];
-  if (ca) ca.forEach((a) => out.push(a.TeacherCode));
   return uniq(out.filter(Boolean));
 }
 
@@ -354,9 +356,12 @@ export function computeWorkload(ctx) {
       const subj = ctx.subjectByName[sname];
       if (!subj) continue;
       const teachers = teachersFor(ctx, st, sname, group);
+      const viaClass = (ctx.classAssign[`${subj.SubjectID}|${st.Class}`] || []).some((a) => !a.Group);
       for (const t of teachers) {
         const w = get(t);
-        const u = unit(t, `${subj.SubjectID}|G${st.Grade}|${group}`, `${sname} - G${st.Grade} group ${group}`, sname);
+        const u = viaClass
+          ? unit(t, `${subj.SubjectID}|C${st.Class}`, `${sname} - class ${st.Class}`, sname)
+          : unit(t, `${subj.SubjectID}|G${st.Grade}|${group}`, `${sname} - G${st.Grade} group ${group}`, sname);
         u.students.add(st.StudentID);
         w.students.add(st.StudentID);
         w.classes.add(st.Class);
@@ -377,9 +382,13 @@ export function computeWorkload(ctx) {
     if (cls) w.classes.add(cls);
   }
   // 3) Mapped groups with no enrolments yet
+  const liveGroups = new Set();
+  for (const st of ctx.state.students) {
+    for (const [sname, group] of Object.entries(st.EnrolledSubjects || {})) { const sb = ctx.subjectByName[sname]; if (sb) liveGroups.add(`${sb.SubjectID}|${group}`); }
+  }
   for (const subj of ctx.state.subjects) {
     for (const [group, t] of Object.entries(subj.Groups || {})) {
-      if (!t) continue;
+      if (!t || liveGroups.has(`${subj.SubjectID}|${group}`)) continue;
       const w = get(t);
       const exists = [...w.units.keys()].some((k) => k.startsWith(subj.SubjectID + '|') && k.endsWith('|' + group));
       if (!exists) unit(t, `${subj.SubjectID}|*|${group}`, `${subj.Name} - group ${group}`, subj.Name);
@@ -402,7 +411,7 @@ export function computeWorkload(ctx) {
     // A class unit already covered by a group unit of the same subject (same teacher) is not counted twice.
     if (u) {
       const ukey = `${subj.SubjectID}|C${cls}`;
-      const covered = [...w.units.entries()].some(([k, x]) => k !== ukey && k.startsWith(subj.SubjectID + '|G') && [...u.students].every((id) => x.students.has(id)));
+      const covered = u.students.size > 0 && [...w.units.entries()].some(([k, x]) => k !== ukey && k.startsWith(subj.SubjectID + '|G') && [...u.students].every((id) => x.students.has(id)));
       if (covered) w.units.delete(ukey);
     }
   }
