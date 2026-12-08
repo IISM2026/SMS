@@ -268,7 +268,7 @@ td.chips { max-width: 460px; }
 .slip-head { display: flex; justify-content: space-between; align-items: center; font-size: 8.5pt; color: #0f5f5a; font-weight: 700; border-bottom: 1px solid #9bb7b4; padding-bottom: 3px; }
 .slip-meta { margin: 1px 0 6px; font-size: 9pt; color: #333; }
 .slip .sheet-table { font-size: 8.5pt; }
-.slip .sheet-table td:nth-child(-n+2) { white-space: nowrap; }
+.slip .sheet-table td:first-child { white-space: nowrap; }
 .slip-preview .slip { height: auto; }
 
 #print-root { display: none; }
@@ -291,3 +291,10 @@ td.chips { max-width: 460px; }
   #print-root .slip, #print-root .tag-extra, #print-root .sheet-head { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   #toast-root, #modal-root { display: none !important; }
 }
+
+/* ---- amendments: clickable names, slip invigilator line, assignment modal ---- */
+.name-link { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: var(--teal-700); cursor: pointer; text-align: left; text-decoration: underline dotted; text-underline-offset: 3px; }
+.name-link:hover { color: var(--teal-900, var(--teal-700)); text-decoration-style: solid; }
+.name-link:focus-visible { outline: 3px solid var(--gold-500); outline-offset: 2px; }
+.seg { display: flex; gap: 18px; flex-wrap: wrap; margin: 4px 0 10px; }
+.slip-inv { font-size: 0.85em; color: #444; margin-top: 2px; font-weight: 400; }
