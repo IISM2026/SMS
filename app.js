@@ -26,6 +26,10 @@ import {
   toCsv, enrolmentToString
 } from './rules-engine.js';
 
+import {
+  signInWithRedirect, getRedirectResult
+} from 'https://www.gstatic.com/firebasejs/12.17.1/firebase-auth.js';
+
 import { parseWorkbook, buildImportPlan, assignmentDocId } from './importer.js';
 
 /* =====================================================================
@@ -496,6 +500,21 @@ function renderAuth() {
   updateAdminVisibility();
 }
 
+function signInErrorMessage(e) {
+  const code = (e && e.code) || '';
+  const hints = {
+    'auth/unauthorized-domain': 'This website address is not listed in Firebase > Authentication > Settings > Authorized domains. Add it (for example yourname.github.io).',
+    'auth/popup-closed-by-user': 'Sign-in was cancelled before it finished.',
+    'auth/operation-not-allowed': 'Google sign-in is not enabled. Firebase > Authentication > Sign-in method > Google > Enable.',
+    'auth/api-key-not-valid.-please-pass-a-valid-api-key.': 'The API key in firebase-config.js is not valid.',
+    'auth/invalid-api-key': 'The API key in firebase-config.js is not valid.',
+    'auth/network-request-failed': 'Network error. Check the connection, or an API key restriction that blocks this site.',
+    'auth/internal-error': 'Google Cloud is rejecting the request. Usually the API key referrer restriction: allow this site and https://YOUR_PROJECT_ID.firebaseapp.com/* too.',
+    'auth/web-storage-unsupported': 'This browser blocks storage. Turn off private mode or allow cookies for this site.'
+  };
+  return 'Sign-in failed (' + (code || 'unknown') + '). ' + (hints[code] || (e && e.message) || '');
+}
+
 function initAuth() {
   $('#btn-signin').addEventListener('click', async () => {
     if (store.mode === 'memory') {
@@ -507,10 +526,14 @@ function initAuth() {
       await signInWithPopup(auth, googleProvider);
     } catch (e) {
       console.error(e);
-      const msg = e && e.code === 'auth/unauthorized-domain'
-        ? 'This domain is not authorised in Firebase Authentication (Settings > Authorized domains).'
-        : e && e.code === 'auth/popup-closed-by-user' ? 'Sign-in cancelled.' : 'Sign-in failed: ' + (e.message || e);
-      toast(msg, 'error', 7000);
+      const code = (e && e.code) || '';
+      // Popups are often blocked on tablets / in-app browsers: fall back to a full-page redirect.
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment' ||
+          code === 'auth/cancelled-popup-request') {
+        toast('Popup blocked. Redirecting to Google sign-in...', 'info', 4000);
+        try { await signInWithRedirect(auth, googleProvider); return; } catch (e2) { console.error(e2); e = e2; }
+      }
+      toast(signInErrorMessage(e), 'error', 12000);
     }
   });
   $('#btn-signout').addEventListener('click', async () => {
@@ -518,6 +541,7 @@ function initAuth() {
     await signOut(auth);
   });
   if (store.mode === 'memory') { renderAuth(); return; }
+  getRedirectResult(auth).catch((e) => { console.error(e); toast(signInErrorMessage(e), 'error', 12000); });
   onAuthStateChanged(auth, (user) => {
     UI.user = user;
     UI.admin = isAdminUser(user);
