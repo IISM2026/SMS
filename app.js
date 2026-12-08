@@ -512,7 +512,8 @@ function signInErrorMessage(e) {
     'auth/internal-error': 'Google Cloud is rejecting the request. Usually the API key referrer restriction: allow this site and https://YOUR_PROJECT_ID.firebaseapp.com/* too.',
     'auth/web-storage-unsupported': 'This browser blocks storage. Turn off private mode or allow cookies for this site.'
   };
-  return 'Sign-in failed (' + (code || 'unknown') + '). ' + (hints[code] || (e && e.message) || '');
+  const detail = (e && (e.message || e.name)) ? String(e.message || e.name) : String(e || '');
+  return 'Sign-in failed (' + (code || (e && e.name) || 'unknown') + '). ' + (hints[code] || detail);
 }
 
 function initAuth() {
@@ -528,9 +529,10 @@ function initAuth() {
       console.error(e);
       const code = (e && e.code) || '';
       // Popups are often blocked on tablets / in-app browsers: fall back to a full-page redirect.
-      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment' ||
-          code === 'auth/cancelled-popup-request') {
-        toast('Popup blocked. Redirecting to Google sign-in...', 'info', 4000);
+      const FINAL = ['auth/unauthorized-domain', 'auth/operation-not-allowed', 'auth/popup-closed-by-user',
+        'auth/invalid-api-key', 'auth/api-key-not-valid.-please-pass-a-valid-api-key.', 'auth/internal-error'];
+      if (!FINAL.includes(code)) {
+        toast('Popup sign-in failed. Switching to full-page Google sign-in...', 'info', 4000);
         try { await signInWithRedirect(auth, googleProvider); return; } catch (e2) { console.error(e2); e = e2; }
       }
       toast(signInErrorMessage(e), 'error', 12000);
