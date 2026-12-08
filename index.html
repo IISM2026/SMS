@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IISM Academic Manager</title>
+  <meta name="description" content="Students, subjects, teaching assignments and exam timetable for IISM.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar" id="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">IISM</span>
+      <div>
+        <h1>Academic Manager</h1>
+        <p class="brand-sub">Students &middot; Subjects &middot; Teaching &middot; Exams</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="pill" id="conn-pill" title="Connection status">Connecting&hellip;</span>
+      <span class="user-chip" id="user-chip" hidden></span>
+      <button class="btn btn-primary" id="btn-signin" type="button">Admin sign in</button>
+      <button class="btn" id="btn-signout" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+
+  <div class="banner banner-warn" id="demo-banner" hidden></div>
+
+  <nav class="tabs" id="tabs" role="tablist" aria-label="Sections">
+    <button role="tab" class="tab" data-tab="dashboard" aria-selected="true">Dashboard</button>
+    <button role="tab" class="tab" data-tab="students">Students</button>
+    <button role="tab" class="tab" data-tab="classes">Classes</button>
+    <button role="tab" class="tab" data-tab="subjects">Subjects</button>
+    <button role="tab" class="tab" data-tab="staff">Staff</button>
+    <button role="tab" class="tab" data-tab="assignments">Teaching</button>
+    <button role="tab" class="tab" data-tab="exams">Exams</button>
+    <button role="tab" class="tab" data-tab="exports">Exports</button>
+    <button role="tab" class="tab" data-tab="audit">Audit</button>
+  </nav>
+
+  <main id="main" class="main" tabindex="-1">
+    <section class="view" id="view-dashboard" data-view="dashboard"></section>
+    <section class="view" id="view-students" data-view="students" hidden></section>
+    <section class="view" id="view-classes" data-view="classes" hidden></section>
+    <section class="view" id="view-subjects" data-view="subjects" hidden></section>
+    <section class="view" id="view-staff" data-view="staff" hidden></section>
+    <section class="view" id="view-assignments" data-view="assignments" hidden></section>
+    <section class="view" id="view-exams" data-view="exams" hidden></section>
+    <section class="view" id="view-exports" data-view="exports" hidden></section>
+    <section class="view" id="view-audit" data-view="audit" hidden></section>
+  </main>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" aria-live="polite"></div>
+  <div id="print-root" aria-hidden="true"></div>
+
+  <noscript><p class="banner banner-warn">This app needs JavaScript.</p></noscript>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

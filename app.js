@@ -1,0 +1,2867 @@
+/* =====================================================================
+   IISM Academic Manager  -  app.js
+   Vanilla JS (ES modules) + Firebase v12 modular Web SDK (Auth + Firestore)
+
+   ┌───────────────────────── CONFIGURATION ─────────────────────────┐
+   │  firebaseConfig and ADMIN_EMAIL are defined in firebase-config.js │
+   │  (kept in its own file so other standalone tools can reuse the    │
+   │  same database connection).  Edit them THERE, nowhere else.       │
+   │  The admin e-mail must also be written in firestore.rules.        │
+   └───────────────────────────────────────────────────────────────────┘
+   ===================================================================== */
+
+import {
+  ADMIN_EMAIL, IS_CONFIGURED, db, auth, googleProvider, isAdminUser,
+  collection, doc, setDoc, deleteDoc, writeBatch, onSnapshot,
+  signInWithPopup, signOut, onAuthStateChanged
+} from './firebase-config.js';
+
+import {
+  TEACHING_ROLES, STREAM, UPPER_STREAMS, DEFAULT_SUBJECTS, IE_SUBJECTS, IE_REMOVED,
+  loose, docId, uniq, natCompare, isTeachingRole, normalizeClassId, gradeOfClass, sectionOfClass,
+  defaultGroupFor, requirementsFor, evaluateStudent, missingLabel, autoAssignEnrolment,
+  buildContext, teachersFor, computeWorkload, studentsInList,
+  toMin, examsOverlap, matchStudentsForExam, findExamConflicts, conflictsForDraft,
+  examsForStudent, examsForInvigilator, compareExams, fmtDate, fmtBirth,
+  toCsv, enrolmentToString
+} from './rules-engine.js';
+
+import { parseWorkbook, buildImportPlan, assignmentDocId } from './importer.js';
+
+/* =====================================================================
+   1. Tiny helpers
+   ===================================================================== */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const COL = {
+  staff: 'staff', students: 'students', classes: 'classes', subjects: 'subjects',
+  assignments: 'teaching_assignments', venues: 'venues', exams: 'exam_timetable'
+};
+const KEY_OF = Object.fromEntries(Object.entries(COL).map(([k, v]) => [v, k]));
+const ID_FIELD = { staff: 'TeacherCode', students: 'StudentID', classes: 'ClassID', subjects: 'SubjectID', venues: 'VenueID', exams: 'ExamID', assignments: null };
+const GRADES = [7, 8, 9, 10, 11];
+const ROLE_RANK = ['PRINCIPAL', 'HEAD OF IISM AL', 'COORDINATOR', 'TEACHER', 'TEACHER AL'];
+
+function debounce(fn, ms = 160) {
+  let t;
+  return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+}
+
+function download(filename, text, mime = 'text/csv;charset=utf-8') {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function slug(s) { return String(s ?? '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'file'; }
+const today = () => new Date().toISOString().slice(0, 10);
+
+function toast(msg, kind = 'info', ms = 4200) {
+  const t = document.createElement('div');
+  t.className = `toast toast-${kind}`;
+  t.textContent = msg;
+  $('#toast-root').appendChild(t);
+  setTimeout(() => t.classList.add('toast-out'), ms);
+  setTimeout(() => t.remove(), ms + 400);
+}
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src; s.onload = resolve; s.onerror = () => reject(new Error('Could not load ' + src));
+    document.head.appendChild(s);
+  });
+}
+
+/* ---------- Modals ---------- */
+
+const modalStack = [];
+
+function openModal({ title, body, wide = false, footer = [], onOpen, onClose }) {
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-backdrop';
+  wrap.innerHTML = `
+    <div class="modal ${wide ? 'modal-wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <div class="modal-head"><h2>${esc(title)}</h2><button type="button" class="icon-btn" data-close aria-label="Close">&times;</button></div>
+      <div class="modal-body">${body}</div>
+      <div class="modal-foot"></div>
+    </div>`;
+  $('#modal-root').appendChild(wrap);
+  const api = {
+    el: wrap,
+    body: $('.modal-body', wrap),
+    close() {
+      wrap.remove();
+      const i = modalStack.indexOf(api);
+      if (i >= 0) modalStack.splice(i, 1);
+      if (onClose) onClose();
+    }
+  };
+  const foot = $('.modal-foot', wrap);
+  footer.forEach((b) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn ' + (b.kind === 'primary' ? 'btn-primary' : b.kind === 'danger' ? 'btn-danger' : '');
+    btn.textContent = b.label;
+    if (b.id) btn.id = b.id;
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const r = b.onClick ? await b.onClick(api) : undefined;
+        if (r !== false) api.close();
+      } catch (e) {
+        console.error(e);
+        if (!e || !e.handled) toast(e && e.message ? e.message : String(e), 'error');
+      } finally { btn.disabled = false; }
+    });
+    foot.appendChild(btn);
+  });
+  $('[data-close]', wrap).addEventListener('click', () => api.close());
+  modalStack.push(api);
+  if (onOpen) onOpen(api);
+  const first = $('input:not([readonly]):not([type=checkbox]), select, textarea, button.btn-primary', api.body);
+  if (first) first.focus();
+  return api;
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && modalStack.length) modalStack[modalStack.length - 1].close();
+});
+
+function confirmDialog(message, { okLabel = 'Confirm', danger = false, title = 'Please confirm' } = {}) {
+  return new Promise((resolve) => {
+    let done = false;
+    const m = openModal({
+      title,
+      body: `<p class="confirm-text">${message}</p>`,
+      footer: [
+        { label: 'Cancel', onClick: () => { done = true; resolve(false); } },
+        { label: okLabel, kind: danger ? 'danger' : 'primary', onClick: () => { done = true; resolve(true); } }
+      ],
+      onClose: () => { if (!done) resolve(false); }
+    });
+    return m;
+  });
+}
+
+/* ---------- Print ---------- */
+
+function printHtml(html) {
+  const root = $('#print-root');
+  root.innerHTML = html;
+  document.body.classList.add('printing');
+  const cleanup = () => { document.body.classList.remove('printing'); root.innerHTML = ''; window.removeEventListener('afterprint', cleanup); };
+  window.addEventListener('afterprint', cleanup);
+  setTimeout(() => window.print(), 60);
+}
+
+/* =====================================================================
+   2. Data layer  (Firestore, or an in-memory demo store when
+      firebase-config.js still holds the placeholder values)
+   ===================================================================== */
+
+function cleanValue(v) {
+  if (Array.isArray(v)) return v.map(cleanValue);
+  if (v && typeof v === 'object') {
+    const o = {};
+    for (const [k, x] of Object.entries(v)) if (x !== undefined) o[k] = cleanValue(x);
+    return o;
+  }
+  return v;
+}
+function cleanDoc(data) {
+  const o = {};
+  for (const [k, x] of Object.entries(data)) {
+    if (k.startsWith('_') || x === undefined) continue;
+    o[k] = cleanValue(x);
+  }
+  return o;
+}
+
+function makeFirestoreStore() {
+  return {
+    mode: 'firestore',
+    subscribe(colName, cb, onErr) {
+      return onSnapshot(collection(db, colName), (snap) => {
+        cb(snap.docs.map((d) => ({ ...d.data(), _id: d.id })), snap.metadata.fromCache);
+      }, onErr);
+    },
+    async set(colName, id, data) { await setDoc(doc(db, colName, id), cleanDoc(data)); },
+    async merge(colName, id, data) {
+      const d = cleanDoc(data);
+      await setDoc(doc(db, colName, id), d, { mergeFields: Object.keys(d) });
+    },
+    async remove(colName, id) { await deleteDoc(doc(db, colName, id)); },
+    /** ops: [{type:'set'|'merge'|'delete', col, id, data}] - chunked into batches of 400 */
+    async batch(ops, onProgress) {
+      const SIZE = 400;
+      for (let i = 0; i < ops.length; i += SIZE) {
+        const b = writeBatch(db);
+        ops.slice(i, i + SIZE).forEach((op) => {
+          const ref = doc(db, op.col, op.id);
+          if (op.type === 'delete') b.delete(ref);
+          else if (op.type === 'merge') { const d = cleanDoc(op.data); b.set(ref, d, { mergeFields: Object.keys(d) }); }
+          else b.set(ref, cleanDoc(op.data));
+        });
+        await b.commit();
+        if (onProgress) onProgress(Math.min(i + SIZE, ops.length), ops.length);
+      }
+    }
+  };
+}
+
+function makeMemoryStore() {
+  const mem = {};
+  const listeners = {};
+  Object.values(COL).forEach((c) => { mem[c] = new Map(); listeners[c] = new Set(); });
+  const notify = (c) => {
+    const docs = [...mem[c].entries()].map(([id, d]) => ({ ...JSON.parse(JSON.stringify(d)), _id: id }));
+    listeners[c].forEach((cb) => cb(docs, false));
+  };
+  const apply = (op) => {
+    if (op.type === 'delete') mem[op.col].delete(op.id);
+    else if (op.type === 'merge') mem[op.col].set(op.id, { ...(mem[op.col].get(op.id) || {}), ...cleanDoc(op.data) });
+    else mem[op.col].set(op.id, cleanDoc(op.data));
+  };
+  return {
+    mode: 'memory',
+    subscribe(colName, cb) {
+      listeners[colName].add(cb);
+      queueMicrotask(() => notify(colName));
+      return () => listeners[colName].delete(cb);
+    },
+    async set(c, id, data) { apply({ type: 'set', col: c, id, data }); notify(c); },
+    async merge(c, id, data) { apply({ type: 'merge', col: c, id, data }); notify(c); },
+    async remove(c, id) { apply({ type: 'delete', col: c, id }); notify(c); },
+    async batch(ops, onProgress) {
+      const cols = new Set();
+      ops.forEach((o) => { apply(o); cols.add(o.col); });
+      cols.forEach(notify);
+      if (onProgress) onProgress(ops.length, ops.length);
+    }
+  };
+}
+
+const store = IS_CONFIGURED ? makeFirestoreStore() : makeMemoryStore();
+
+/* =====================================================================
+   3. Application state + derived data
+   ===================================================================== */
+
+const S = { staff: [], students: [], classes: [], subjects: [], assignments: [], venues: [], exams: [] };
+
+const UI = {
+  tab: 'dashboard',
+  user: null,
+  admin: false,
+  demoAdmin: false,
+  loaded: new Set(),
+  built: new Set(),
+  stale: new Set(),
+  editing: {},          // viewKey -> row id currently edited inline
+  selected: new Set(),  // selected student IDs
+  f: {                  // persistent filters
+    students: { q: '', cls: '', grade: '', stream: '', subject: '', group: '', status: '', page: 1 },
+    staff: { q: '', role: '' },
+    assignments: { q: '', teacher: '', subject: '', grade: '' },
+    exams: { q: '', grade: '', subject: '', date: '', venue: '' },
+    audit: { mode: 'all', cls: '', grade: '' },
+    workSort: 'students'
+  },
+  lastError: null
+};
+
+let ver = 0;
+let _ctx = null, _ctxVer = -1, _work = null, _workVer = -1, _conf = null, _confVer = -1;
+const ctx = () => { if (_ctxVer !== ver) { _ctx = buildContext(S); _ctxVer = ver; } return _ctx; };
+const workload = () => { if (_workVer !== ver) { _work = computeWorkload(ctx()); _workVer = ver; } return _work; };
+const conflicts = () => { if (_confVer !== ver) { _conf = findExamConflicts(ctx()); _confVer = ver; } return _conf; };
+
+const SORTERS = {
+  staff: (a, b) => (ROLE_RANK.indexOf(a.Role) + 1 || 99) - (ROLE_RANK.indexOf(b.Role) + 1 || 99) || natCompare(a.Name, b.Name),
+  students: (a, b) => natCompare(a.Class, b.Class) || natCompare(a.Name, b.Name),
+  classes: (a, b) => natCompare(a.ClassID, b.ClassID),
+  subjects: (a, b) => {
+    const ia = DEFAULT_SUBJECTS.findIndex(([, n]) => n === a.Name), ib = DEFAULT_SUBJECTS.findIndex(([, n]) => n === b.Name);
+    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || natCompare(a.Name, b.Name);
+  },
+  assignments: (a, b) => natCompare(a.TeacherCode, b.TeacherCode) || natCompare(a.SubjectID, b.SubjectID) || natCompare(a.Grade, b.Grade) || natCompare(a.Class || a.Group, b.Class || b.Group),
+  venues: (a, b) => natCompare(a.Name, b.Name),
+  exams: compareExams
+};
+
+/* ---------- admin gate ---------- */
+
+function isAdmin() { return UI.admin; }
+
+function requireAdmin() {
+  if (!isAdmin()) {
+    toast('Sign in with the admin Google account to make changes.', 'error');
+    const e = new Error('Not signed in as admin'); e.handled = true; throw e;
+  }
+}
+
+function explainWriteError(e) {
+  console.error(e);
+  const code = e && e.code ? String(e.code) : '';
+  if (code.includes('permission-denied')) {
+    toast('Permission denied by Firestore rules. Check ADMIN_EMAIL in firebase-config.js and firestore.rules.', 'error', 7000);
+  } else if (!e || !e.handled) {
+    toast('Save failed: ' + (e && e.message ? e.message : e), 'error', 7000);
+  }
+  if (e) e.handled = true;
+}
+
+/** Wrap a write so every admin action has the same guard + error reporting. */
+async function write(fn) {
+  requireAdmin();
+  try { return await fn(); } catch (e) { explainWriteError(e); throw e; }
+}
+
+const saveDoc = (key, id, data) => write(() => store.set(COL[key], docId(id), data));
+const mergeDoc = (key, id, data) => write(() => store.merge(COL[key], docId(id), data));
+const removeDoc = (key, id) => write(() => store.remove(COL[key], docId(id)));
+const runBatch = (ops, onProgress) => write(() => store.batch(ops, onProgress));
+
+/* ---------- subscriptions ---------- */
+
+const unsubs = [];
+
+function startSync() {
+  Object.keys(COL).forEach((key) => {
+    const unsub = store.subscribe(COL[key], (docs, fromCache) => {
+      const list = docs.map((d) => (key === 'assignments' ? { ...d, id: d._id } : d));
+      list.sort(SORTERS[key]);
+      S[key] = list;
+      UI.loaded.add(key);
+      ver++;
+      scheduleRender();
+      setConnection(fromCache ? 'cache' : 'live');
+    }, (err) => {
+      console.error('Firestore listener error on', key, err);
+      UI.lastError = err;
+      setConnection('error', err);
+    });
+    unsubs.push(unsub);
+  });
+}
+
+function setConnection(state, err) {
+  const pill = $('#conn-pill');
+  if (!pill) return;
+  pill.className = 'pill';
+  if (store.mode === 'memory') { pill.textContent = 'Demo (offline)'; pill.classList.add('pill-warn'); return; }
+  if (state === 'error') {
+    pill.textContent = err && String(err.code).includes('permission') ? 'Rules blocked read' : 'Connection error';
+    pill.classList.add('pill-bad');
+    return;
+  }
+  pill.textContent = state === 'cache' ? 'Cached data' : 'Live';
+  pill.classList.add(state === 'cache' ? 'pill-warn' : 'pill-ok');
+}
+
+/* ---------- render scheduling ---------- */
+
+let renderQueued = false;
+function scheduleRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => {
+    renderQueued = false;
+    UI.built.forEach((v) => { if (v !== UI.tab) UI.stale.add(v); });
+    refreshView(UI.tab);
+  });
+}
+
+function refreshView(name) {
+  const v = VIEWS[name];
+  if (!v) return;
+  if (!UI.built.has(name)) { v.build(); UI.built.add(name); }
+  if (UI.editing[name]) { UI.stale.add(name); return; }   // do not wipe a row that is being edited
+  v.refresh();
+  UI.stale.delete(name);
+  updateAdminVisibility();
+}
+
+function endEdit(name) {
+  UI.editing[name] = null;
+  refreshView(name);
+}
+
+function showTab(name) {
+  if (!VIEWS[name]) name = 'dashboard';
+  UI.tab = name;
+  $$('.tab').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === name)));
+  $$('.view').forEach((v) => { v.hidden = v.dataset.view !== name; });
+  if (location.hash.slice(1) !== name) history.replaceState(null, '', '#' + name);
+  refreshView(name);
+  window.scrollTo({ top: 0 });
+}
+
+function updateAdminVisibility() {
+  document.body.classList.toggle('is-admin', isAdmin());
+}
+
+/* ---------- small formatters used everywhere ---------- */
+
+const subjectName = (sid) => (ctx().subjectById[sid] || {}).Name || sid || '';
+const teacherName = (code) => (ctx().staffByCode[code] || {}).Name || '';
+const teacherTag = (code) => code ? `<span class="tcode" title="${esc(teacherName(code))}">${esc(code)}</span>` : '<span class="muted">-</span>';
+const studentLabel = (id) => { const s = ctx().studentById[id]; return s ? s.Name : id; };
+
+function badge(text, kind = '', title = '') {
+  return `<span class="badge ${kind ? 'badge-' + kind : ''}" ${title ? `title="${esc(title)}"` : ''}>${esc(text)}</span>`;
+}
+
+function options(list, selected, { blank = null } = {}) {
+  const items = list.map((o) => (typeof o === 'object' ? o : { value: o, label: o }));
+  return (blank !== null ? `<option value="">${esc(blank)}</option>` : '') +
+    items.map((o) => `<option value="${esc(o.value)}" ${String(o.value) === String(selected ?? '') ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+}
+
+const teachingStaff = () => S.staff.filter((s) => isTeachingRole(s.Role));
+const teacherOptions = (list = teachingStaff()) => list.map((s) => ({ value: s.TeacherCode, label: `${s.TeacherCode} - ${s.Name}` }));
+const classOptions = () => S.classes.map((c) => ({ value: c.ClassID, label: c.ClassID }));
+const subjectOptions = () => S.subjects.map((s) => ({ value: s.SubjectID, label: `${s.SubjectID} - ${s.Name}` }));
+const venueOptions = () => S.venues.map((v) => ({ value: v.VenueID, label: `${v.Name} (${v.SeatingCapacity})` }));
+
+function bar(value, max, { warnAt = 0.9, label = '' } = {}) {
+  const pct = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
+  const over = max > 0 && value > max;
+  const cls = over ? 'bar-over' : max > 0 && value / max >= warnAt ? 'bar-warn' : 'bar-ok';
+  return `<div class="bar ${cls}" title="${esc(label || `${value} / ${max}`)}"><div class="bar-fill" style="width:${max > 0 ? pct : 0}%"></div><span class="bar-text">${value} / ${max || '?'}</span></div>`;
+}
+
+/** Delegated click handling for [data-act] buttons inside a root. */
+function bindActions(root, map) {
+  root.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-act]');
+    if (!t || !root.contains(t) || t.disabled) return;
+    const fn = map[t.dataset.act];
+    if (fn) { e.preventDefault(); fn(t, e); }
+  });
+}
+
+function rowValues(rowEl) {
+  const v = {};
+  $$('[data-f]', rowEl).forEach((i) => {
+    v[i.dataset.f] = i.type === 'checkbox' ? i.checked : i.type === 'number' ? (i.value === '' ? null : Number(i.value)) : i.value.trim();
+  });
+  return v;
+}
+
+function inputHtml({ f, type = 'text', value = '', list = '', ro = false, ph = '', w = '' }) {
+  if (type === 'checkbox') return `<input type="checkbox" data-f="${f}" ${value ? 'checked' : ''} ${ro ? 'disabled' : ''}>`;
+  return `<input class="cell-input ${w}" type="${type}" data-f="${f}" value="${esc(value)}" ${list ? `list="${list}"` : ''} ${ro ? 'readonly' : ''} placeholder="${esc(ph)}">`;
+}
+function selectHtml({ f, opts, value, blank = null, w = '' }) {
+  return `<select class="cell-input ${w}" data-f="${f}">${options(opts, value, { blank })}</select>`;
+}
+
+/* =====================================================================
+   4. Auth
+   ===================================================================== */
+
+function renderAuth() {
+  const chip = $('#user-chip');
+  const inBtn = $('#btn-signin');
+  const outBtn = $('#btn-signout');
+  if (UI.user || UI.demoAdmin) {
+    const email = UI.user ? UI.user.email : 'demo@local';
+    chip.hidden = false;
+    chip.textContent = isAdmin() ? `Admin - ${email}` : `${email} (view only)`;
+    chip.className = 'user-chip ' + (isAdmin() ? 'user-chip-admin' : '');
+    inBtn.hidden = true; outBtn.hidden = false;
+  } else {
+    chip.hidden = true; inBtn.hidden = false; outBtn.hidden = true;
+  }
+  updateAdminVisibility();
+}
+
+function initAuth() {
+  $('#btn-signin').addEventListener('click', async () => {
+    if (store.mode === 'memory') {
+      UI.demoAdmin = true; UI.admin = true; renderAuth(); refreshView(UI.tab);
+      toast('Demo admin enabled. Nothing is saved - configure firebase-config.js for real use.', 'info');
+      return;
+    }
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (e) {
+      console.error(e);
+      const msg = e && e.code === 'auth/unauthorized-domain'
+        ? 'This domain is not authorised in Firebase Authentication (Settings > Authorized domains).'
+        : e && e.code === 'auth/popup-closed-by-user' ? 'Sign-in cancelled.' : 'Sign-in failed: ' + (e.message || e);
+      toast(msg, 'error', 7000);
+    }
+  });
+  $('#btn-signout').addEventListener('click', async () => {
+    if (store.mode === 'memory') { UI.demoAdmin = false; UI.admin = false; renderAuth(); refreshView(UI.tab); return; }
+    await signOut(auth);
+  });
+  if (store.mode === 'memory') { renderAuth(); return; }
+  onAuthStateChanged(auth, (user) => {
+    UI.user = user;
+    UI.admin = isAdminUser(user);
+    renderAuth();
+    if (user && !UI.admin) toast(`Signed in as ${user.email}, which is not the admin account. View-only access.`, 'info', 6000);
+    if (UI.admin) toast('Signed in as admin. Editing is unlocked.', 'success');
+    UI.built.forEach((v) => UI.stale.add(v));
+    refreshView(UI.tab);
+  });
+}
+
+/* =====================================================================
+   5. Shared admin operations (seed, import, bulk stream, auto-assign...)
+   ===================================================================== */
+
+async function autoAssignStudents(students) {
+  requireAdmin();
+  const c = ctx();
+  const ops = [];
+  let changed = 0, skipped = 0, noStream = 0;
+  for (const st of students) {
+    if (st.ApprovedException) { skipped++; continue; }
+    const ev = c.evals[st.StudentID];
+    if (ev && ev.req.mode === 'unassigned') { noStream++; continue; }
+    const r = autoAssignEnrolment(st, c.classById[st.Class], c.subjectByName);
+    if (r.added.length || r.removed.length) {
+      ops.push({ type: 'merge', col: COL.students, id: docId(st.StudentID), data: { EnrolledSubjects: r.enrolled } });
+      changed++;
+    }
+  }
+  if (ops.length) await runBatch(ops);
+  return { changed, skipped, noStream };
+}
+
+function describeAutoAssign(r) {
+  const parts = [`${r.changed} student(s) updated`];
+  if (r.skipped) parts.push(`${r.skipped} skipped (approved exception)`);
+  if (r.noStream) parts.push(`${r.noStream} skipped (class has no stream yet)`);
+  return parts.join(', ') + '.';
+}
+
+async function seedSample() {
+  requireAdmin();
+  let mod;
+  try { mod = await import('./sample-data.js'); } catch (e) {
+    toast('sample-data.js was not found next to index.html.', 'error', 6000);
+    return;
+  }
+  const { SAMPLE, buildSampleExams } = mod;
+  const ops = [];
+  const add = (key, list, idOf) => list.forEach((d) => {
+    const data = { ...d }; delete data.id;
+    ops.push({ type: 'set', col: COL[key], id: docId(idOf(d)), data });
+  });
+  add('staff', SAMPLE.staff, (d) => d.TeacherCode);
+  add('classes', SAMPLE.classes, (d) => d.ClassID);
+  add('subjects', SAMPLE.subjects, (d) => d.SubjectID);
+  add('students', SAMPLE.students, (d) => d.StudentID);
+  add('assignments', SAMPLE.teaching_assignments, (d) => d.id);
+  add('venues', SAMPLE.venues, (d) => d.VenueID);
+  add('exams', buildSampleExams(), (d) => d.ExamID);
+  const ok = await confirmDialog(
+    `Load <b>${ops.length}</b> sample documents (staff, classes, subjects, students, teaching assignments, venues and two sample exams)?<br>` +
+    'Documents with the same IDs are overwritten; everything else is kept.', { okLabel: 'Seed sample data' });
+  if (!ok) return;
+  const progress = toastProgress('Seeding');
+  await runBatch(ops, progress.update);
+  progress.done();
+  toast(`Seeded ${ops.length} documents.`, 'success');
+}
+
+function toastProgress(label) {
+  const t = document.createElement('div');
+  t.className = 'toast toast-info';
+  $('#toast-root').appendChild(t);
+  t.textContent = `${label}...`;
+  return {
+    update: (n, total) => { t.textContent = `${label}: ${n} / ${total}`; },
+    done: () => setTimeout(() => t.remove(), 600)
+  };
+}
+
+async function clearAllData() {
+  requireAdmin();
+  const total = Object.keys(COL).reduce((n, k) => n + S[k].length, 0);
+  if (!total) { toast('There is nothing to delete.', 'info'); return; }
+  const m = openModal({
+    title: 'Delete ALL data',
+    body: `<p class="confirm-text">This permanently deletes <b>${total}</b> documents from every collection (students, staff, classes, subjects, assignments, venues, exams).
+      Consider downloading a backup first.</p>
+      <label class="lbl" for="del-confirm">Type <b>DELETE</b> to confirm</label><input id="del-confirm" class="cell-input" autocomplete="off">`,
+    footer: [
+      { label: 'Download backup first', onClick: () => { downloadBackup(); return false; } },
+      { label: 'Cancel' },
+      {
+        label: 'Delete everything', kind: 'danger',
+        onClick: async () => {
+          if ($('#del-confirm', m.el).value.trim() !== 'DELETE') { toast('Type DELETE to confirm.', 'error'); return false; }
+          const ops = [];
+          Object.keys(COL).forEach((k) => S[k].forEach((d) => ops.push({ type: 'delete', col: COL[k], id: d._id })));
+          const p = toastProgress('Deleting');
+          await runBatch(ops, p.update);
+          p.done();
+          toast('All data deleted.', 'success');
+        }
+      }
+    ]
+  });
+}
+
+function downloadBackup() {
+  const out = {};
+  Object.keys(COL).forEach((k) => { out[COL[k]] = S[k].map((d) => { const x = { ...d }; if (k !== 'assignments') delete x._id; else { x.id = d._id; delete x._id; } return x; }); });
+  download(`iism-backup-${today()}.json`, JSON.stringify(out, null, 2), 'application/json');
+}
+
+/* ---------- Bulk class & stream assignment ---------- */
+
+function openBulkStreamModal(preselect = []) {
+  requireAdmin();
+  const c = ctx();
+  const classRows = S.classes.map((cl) => {
+    const n = (c.studentsByClass[cl.ClassID] || []).length;
+    return `<label class="check"><input type="checkbox" value="${esc(cl.ClassID)}" ${preselect.includes(cl.ClassID) ? 'checked' : ''}> <b>${esc(cl.ClassID)}</b> <small>${n} students &middot; ${esc(cl.Stream || 'no stream')}</small></label>`;
+  }).join('');
+  const m = openModal({
+    title: 'Bulk class & stream assignment',
+    wide: true,
+    body: `
+      <p class="muted">Pick whole classes, choose their stream and the app fills in every Core subject (group code 01, Quran uses Q1) for each student.
+      Existing choices and extra subjects are kept. Students with an approved exception are never changed, and flagged Intensive English students (Grades 7-9) get the IE rule applied.</p>
+      <div class="form-grid">
+        <div class="full"><span class="lbl">Classes</span><div class="check-grid" id="bs-classes">${classRows}</div></div>
+        <div><label class="lbl" for="bs-stream">Stream</label>
+          <select id="bs-stream" class="cell-input"></select></div>
+        <div class="full" id="bs-choices"></div>
+        <div class="full note" id="bs-preview"></div>
+      </div>`,
+    footer: [
+      { label: 'Cancel' },
+      {
+        label: 'Apply to selected classes', kind: 'primary', id: 'bs-apply',
+        onClick: async () => {
+          const sel = $$('#bs-classes input:checked', m.el).map((i) => i.value);
+          const st = $('#bs-stream', m.el).value;
+          const info = bsInfo(m);
+          if (!sel.length) { toast('Select at least one class.', 'error'); return false; }
+          if (info.error) { toast(info.error, 'error'); return false; }
+          const choices = {};
+          $$('#bs-choices select', m.el).forEach((s) => { if (s.value) choices[s.dataset.slot] = s.value; });
+          const res = await applyBulkStream(sel, st, choices);
+          toast(`Stream set for ${sel.length} class(es). ${describeAutoAssign(res)}`, 'success', 6000);
+        }
+      }
+    ],
+    onOpen: (api) => bsRefresh(api)
+  });
+  m.el.addEventListener('change', () => bsRefresh(m));
+  return m;
+}
+
+function bsInfo(m) {
+  const c = ctx();
+  const sel = $$('#bs-classes input:checked', m.el).map((i) => i.value);
+  const grades = uniq(sel.map((id) => gradeOfClass(id)));
+  const lower = grades.length > 0 && grades.every((g) => g >= 7 && g <= 9);
+  const upper = grades.length > 0 && grades.every((g) => g >= 10 && g <= 11);
+  const error = !sel.length ? '' : (!lower && !upper ? 'Select classes of the same level (all Grades 7-9, or all Grades 10-11).' : '');
+  const students = sel.flatMap((id) => c.studentsByClass[id] || []);
+  return { sel, lower, upper, error, students };
+}
+
+function bsRefresh(m) {
+  const info = bsInfo(m);
+  const streamSel = $('#bs-stream', m.el);
+  const prev = streamSel.value;
+  if (info.lower) streamSel.innerHTML = options([STREAM.LOWER], STREAM.LOWER);
+  else streamSel.innerHTML = options(UPPER_STREAMS, UPPER_STREAMS.includes(prev) ? prev : STREAM.SCIENCE);
+  streamSel.disabled = info.lower;
+  const stream = streamSel.value;
+
+  // optional default choices for each slot
+  const box = $('#bs-choices', m.el);
+  const keep = {};
+  $$('#bs-choices select', m.el).forEach((s) => { keep[s.dataset.slot] = s.value; });
+  if (info.sel.length && !info.error) {
+    const grade = gradeOfClass(info.sel[0]);
+    const req = requirementsFor(grade, stream, false);
+    box.innerHTML = `<span class="lbl">Optional: default choice for students who have not picked one yet</span>
+      <div class="form-grid">${req.slots.map((s) => `<div><label class="lbl small">${esc(s.label)}</label>
+        <select class="cell-input" data-slot="${s.id}">${options(s.options, keep[s.id] || '', { blank: '- leave empty -' })}</select></div>`).join('')}</div>`;
+  } else box.innerHTML = '';
+
+  const exc = info.students.filter((s) => s.ApprovedException).length;
+  $('#bs-preview', m.el).innerHTML = !info.sel.length
+    ? 'Select one or more classes.'
+    : info.error ? `<span class="text-bad">${esc(info.error)}</span>`
+      : `<b>${info.sel.length}</b> class(es), <b>${info.students.length}</b> student(s) will be updated${exc ? `; <b>${exc}</b> with an approved exception will keep their subjects` : ''}.`;
+}
+
+async function applyBulkStream(classIds, stream, choices) {
+  requireAdmin();
+  const c = ctx();
+  const ops = [];
+  let changed = 0, skipped = 0;
+  for (const cid of classIds) {
+    const cls = c.classById[cid];
+    if (cls) ops.push({ type: 'merge', col: COL.classes, id: docId(cid), data: { Stream: stream } });
+    for (const st of c.studentsByClass[cid] || []) {
+      const data = { Stream: stream };
+      if (st.ApprovedException) skipped++;
+      else {
+        const r = autoAssignEnrolment({ ...st, Stream: stream }, { ...(cls || {}), Stream: stream }, c.subjectByName);
+        const enrolled = r.enrolled;
+        for (const slot of r.req.slots) {
+          const pick = choices[slot.id];
+          if (pick && !slot.options.some((o) => enrolled[o] !== undefined)) {
+            enrolled[pick] = defaultGroupFor(c.subjectByName[pick] || { Name: pick });
+          }
+        }
+        data.EnrolledSubjects = enrolled;
+        changed++;
+      }
+      ops.push({ type: 'merge', col: COL.students, id: docId(st.StudentID), data });
+    }
+  }
+  await runBatch(ops);
+  return { changed, skipped, noStream: 0 };
+}
+
+/* ---------- CSV / Excel importer UI ---------- */
+
+async function ensureXLSX() {
+  if (window.XLSX) return window.XLSX;
+  await loadScript('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
+  return window.XLSX;
+}
+
+function openImportModal() {
+  requireAdmin();
+  let wb = null, plan = null;
+  const KINDS = [['auto', 'Auto-detect (recommended)'], ['staff', 'Staff / Teachers'], ['students', 'Students'], ['matrix', 'Student enrolment matrix (e.g. "Grade 10")'],
+    ['classes', 'Classes'], ['subjects', 'Subjects'], ['assignments', 'Teaching assignments'], ['venues', 'Venues'], ['exams', 'Exam timetable']];
+  const m = openModal({
+    title: 'Bulk import - CSV or Excel',
+    wide: true,
+    body: `
+      <p class="muted">Drop your school workbook (.xlsx) to import every sheet at once (Teachers, Students, Classes, Subjects, Grade 10, Assignments), or a single .csv.
+      Class labels such as <code>10AG</code> are matched to <code>10G</code> automatically and teacher nicknames are resolved to TeacherCodes.</p>
+      <div class="form-grid">
+        <div class="full"><label class="lbl" for="imp-file">File</label><input id="imp-file" type="file" accept=".xlsx,.xls,.csv"></div>
+        <div><label class="lbl" for="imp-kind">Table type (for CSV files)</label>
+          <select id="imp-kind" class="cell-input">${options(KINDS.map(([v, l]) => ({ value: v, label: l })), 'auto')}</select></div>
+        <div class="check-wrap"><label class="check"><input type="checkbox" id="imp-replace"> Replace mode: delete existing documents of the imported collections that are not in the file</label></div>
+        <div class="full note" id="imp-preview">Choose a file to preview what will be imported.</div>
+      </div>`,
+    footer: [
+      { label: 'Cancel' },
+      {
+        label: 'Import', kind: 'primary', id: 'imp-go',
+        onClick: async () => {
+          if (!plan || !plan.ops.length) { toast('Nothing to import yet. Choose a file first.', 'error'); return false; }
+          if ($('#imp-replace', m.el).checked && plan.deletes.length) {
+            const ok = await confirmDialog(`Replace mode will delete <b>${plan.deletes.length}</b> existing document(s) that are not in the file. Continue?`, { danger: true, okLabel: 'Import and delete' });
+            if (!ok) return false;
+          }
+          const ops = [
+            ...plan.ops.map((o) => ({ type: 'merge', col: o.col, id: o.id, data: o.data })),
+            ...plan.deletes.map((d) => ({ type: 'delete', col: d.col, id: d.id }))
+          ];
+          const p = toastProgress('Importing');
+          await runBatch(ops, p.update);
+          p.done();
+          toast(`Imported ${plan.ops.length} document(s)${plan.deletes.length ? `, deleted ${plan.deletes.length}` : ''}.`, 'success', 6000);
+        }
+      }
+    ]
+  });
+  const preview = $('#imp-preview', m.el);
+  const rebuild = async () => {
+    if (!wb) return;
+    try {
+      const XLSX = await ensureXLSX();
+      const parsed = parseWorkbook(XLSX, wb, $('#imp-kind', m.el).value);
+      plan = buildImportPlan(parsed, { staff: S.staff, students: S.students, classes: S.classes, subjects: S.subjects, assignments: S.assignments, venues: S.venues, exams: S.exams },
+        { replace: $('#imp-replace', m.el).checked });
+      const rows = Object.entries(plan.summary).map(([k, n]) => `<tr><td>${esc(k)}</td><td class="num">${n}</td><td class="num">${plan.deleteSummary[k] || 0}</td></tr>`).join('');
+      preview.innerHTML = `
+        <div><b>Sheets found:</b> ${plan.sheets.map((s) => `${esc(s.name)} <small>(${esc(s.kind)}, ${s.rows} rows)</small>`).join(' &middot; ') || 'none'}</div>
+        ${rows ? `<table class="mini-table"><thead><tr><th>Collection</th><th>Write</th><th>Delete</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="text-bad">No importable rows found.</p>'}
+        ${plan.warnings.length ? `<details><summary>${plan.warnings.length} warning(s)</summary><ul class="warn-list">${plan.warnings.slice(0, 60).map((w) => `<li>${esc(w)}</li>`).join('')}</ul></details>` : ''}`;
+    } catch (e) {
+      console.error(e);
+      plan = null;
+      preview.innerHTML = `<span class="text-bad">Could not read the file: ${esc(e.message || e)}</span>`;
+    }
+  };
+  $('#imp-file', m.el).addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    preview.textContent = 'Reading file...';
+    try {
+      const XLSX = await ensureXLSX();
+      if (/\.csv$/i.test(f.name)) wb = XLSX.read(await f.text(), { type: 'string' });
+      else wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+      await rebuild();
+    } catch (err) {
+      preview.innerHTML = `<span class="text-bad">Could not read the file: ${esc(err.message || err)}</span>`;
+    }
+  });
+  $('#imp-kind', m.el).addEventListener('change', rebuild);
+  $('#imp-replace', m.el).addEventListener('change', rebuild);
+}
+
+/* =====================================================================
+   6. Dashboard
+   ===================================================================== */
+
+function computeAlerts() {
+  const c = ctx();
+  const alerts = [];
+  const evs = Object.values(c.evals);
+
+  if (!S.students.length && UI.loaded.has('students')) {
+    alerts.push({ kind: 'info', title: 'No data yet', detail: isAdmin() ? 'Use "Seed Sample Data" or "Import CSV / Excel" below.' : 'The administrator has not loaded any data yet.' });
+    return alerts;
+  }
+
+  const missing = evs.filter((e) => e.issues.missing).length;
+  if (missing) alerts.push({ kind: 'bad', title: `${missing} student(s) are missing a required subject or track choice`, detail: 'Approved exceptions are not counted.', go: ['audit', { mode: 'missing' }], label: 'Review' });
+
+  const noStreamClasses = S.classes.filter((cl) => Number(cl.Grade) >= 10 && !cl.Stream && (c.studentsByClass[cl.ClassID] || []).length);
+  if (noStreamClasses.length) alerts.push({
+    kind: 'warn', title: `${noStreamClasses.length} upper-grade class(es) have no stream`,
+    detail: noStreamClasses.map((x) => x.ClassID).join(', ') + ' - their subject rules cannot be checked until a stream is set.',
+    go: ['classes'], label: 'Assign streams', adminAct: 'bulk'
+  });
+
+  // unmapped groups
+  const unmapped = new Map();
+  for (const st of S.students) {
+    for (const [sn, g] of Object.entries(st.EnrolledSubjects || {})) {
+      if (!c.subjectByName[sn]) { unmapped.set(`${sn} (unknown subject)`, (unmapped.get(`${sn} (unknown subject)`) || 0) + 1); continue; }
+      if (!teachersFor(c, st, sn, g).length) { const k = `${sn} group ${g}`; unmapped.set(k, (unmapped.get(k) || 0) + 1); }
+    }
+  }
+  if (unmapped.size) alerts.push({
+    kind: 'warn', title: `${unmapped.size} subject group(s) have students but no teacher`,
+    detail: [...unmapped.entries()].slice(0, 8).map(([k, n]) => `${k}: ${n}`).join('; ') + (unmapped.size > 8 ? ' ...' : ''),
+    go: ['subjects'], label: 'Map groups'
+  });
+
+  // invalid assignments
+  let badAssign = 0;
+  for (const a of S.assignments) if (assignmentProblems(a).length) badAssign++;
+  if (badAssign) alerts.push({ kind: 'warn', title: `${badAssign} teaching assignment(s) reference an unknown class, subject or non-teaching staff member`, go: ['assignments'], label: 'Fix' });
+
+  const confErr = conflicts().all.filter((x) => x.severity === 'error');
+  if (confErr.length) alerts.push({ kind: 'bad', title: `${confErr.length} exam scheduling conflict(s)`, detail: 'Capacity overruns, double-booked invigilators or students sitting two papers at once.', go: ['exams'], label: 'Open exams' });
+
+  const stale = S.exams.filter((e) => examOutOfSync(e));
+  if (stale.length) alerts.push({ kind: 'info', title: `${stale.length} exam(s) have student lists that no longer match enrolments`, go: ['exams'], label: 'Re-match', adminAct: 'rematch' });
+
+  const over = S.classes.filter((cl) => Number(cl.Capacity) && (c.studentsByClass[cl.ClassID] || []).length > Number(cl.Capacity));
+  if (over.length) alerts.push({ kind: 'warn', title: `${over.length} class(es) are over capacity`, detail: over.map((x) => x.ClassID).join(', '), go: ['classes'], label: 'View' });
+
+  const extra = evs.filter((e) => e.issues.extra).length;
+  if (extra) alerts.push({ kind: 'info', title: `${extra} student(s) take extra subjects`, go: ['audit', { mode: 'extra' }], label: 'View' });
+  const exc = evs.filter((e) => e.issues.exception).length;
+  if (exc) alerts.push({ kind: 'info', title: `${exc} student(s) have manual exceptions or override notes`, go: ['audit', { mode: 'exception' }], label: 'View' });
+
+  if (!alerts.length) alerts.push({ kind: 'ok', title: 'No problems found', detail: 'Every student meets the curriculum rules and no scheduling conflicts exist.' });
+  return alerts;
+}
+
+function dashboardBuild() {
+  const root = $('#view-dashboard');
+  root.innerHTML = `
+    <div class="cards" id="dash-cards"></div>
+    <section class="panel admin-only" id="dash-admin">
+      <div class="panel-head"><h2>Admin tools</h2><span class="muted">Visible only when signed in as the admin account</span></div>
+      <div class="btn-row">
+        <button class="btn btn-primary" data-act="seed">Seed Sample Data</button>
+        <button class="btn btn-primary" data-act="import">Import CSV / Excel</button>
+        <button class="btn" data-act="bulk">Bulk class &amp; stream assignment</button>
+        <button class="btn" data-act="autoall">Auto-assign Core subjects (all students)</button>
+        <button class="btn" data-act="rematch">Re-match all exam lists</button>
+        <button class="btn" data-act="backup">Download JSON backup</button>
+        <button class="btn btn-danger" data-act="clear">Delete all data</button>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>Validation alerts</h2></div>
+      <div id="dash-alerts"></div>
+    </section>
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Teacher workload</h2>
+        <div class="inline-controls"><label for="work-sort" class="muted">Sort by</label>
+          <select id="work-sort" class="cell-input"><option value="students">Students</option><option value="units">Subjects / groups</option><option value="classes">Classes</option><option value="name">Name</option></select>
+          <label class="check"><input type="checkbox" id="work-all"> include non-teaching staff</label>
+        </div>
+      </div>
+      <p class="muted small">Unique students and subject/group units are worked out from enrolments, group-to-teacher mapping and teaching assignments. Click a row for details.</p>
+      <div class="table-wrap" id="dash-work"></div>
+    </section>`;
+  bindActions(root, {
+    seed: () => seedSample().catch(() => {}),
+    import: () => openImportModal(),
+    bulk: () => openBulkStreamModal(),
+    autoall: async () => {
+      const r = await confirmDialog(`Add missing Core subjects for all <b>${S.students.length}</b> students (classes with a stream only; approved exceptions are skipped)?`, { okLabel: 'Auto-assign' });
+      if (r) { try { toast(describeAutoAssign(await autoAssignStudents(S.students)), 'success', 6000); } catch (e) { /* reported */ } }
+    },
+    rematch: () => rematchExams(S.exams).catch(() => {}),
+    backup: () => downloadBackup(),
+    clear: () => clearAllData().catch(() => {}),
+    alertgo: (t) => { const a = dashAlerts[Number(t.dataset.i)]; if (a && a.go) { if (a.go[1]) Object.assign(UI.f.audit, a.go[1]); showTab(a.go[0]); } },
+    alertact: (t) => { const a = dashAlerts[Number(t.dataset.i)]; if (!a) return; if (a.adminAct === 'bulk') openBulkStreamModal(S.classes.filter((cl) => Number(cl.Grade) >= 10 && !cl.Stream).map((x) => x.ClassID)); if (a.adminAct === 'rematch') rematchExams(S.exams).catch(() => {}); },
+    teacher: (t) => openTeacherDetail(t.dataset.code)
+  });
+  $('#work-sort', root).addEventListener('change', (e) => { UI.f.workSort = e.target.value; dashboardRefresh(); });
+  $('#work-all', root).addEventListener('change', dashboardRefresh);
+}
+
+let dashAlerts = [];
+
+function dashboardRefresh() {
+  const c = ctx();
+  const evs = Object.values(c.evals);
+  const confErr = conflicts().all.filter((x) => x.severity === 'error').length;
+  const issues = evs.filter((e) => e.issues.missing).length;
+  $('#dash-cards').innerHTML = [
+    ['Students', S.students.length, `${evs.filter((e) => e.issues.extra).length} with extras`],
+    ['Staff', S.staff.length, `${teachingStaff().length} teaching roles`],
+    ['Classes', S.classes.length, `${S.classes.filter((x) => Number(x.Grade) >= 10 && !x.Stream).length} without stream`],
+    ['Subjects', S.subjects.length, `${S.assignments.length} teaching assignments`],
+    ['Exams', S.exams.length, `${S.venues.length} venues`],
+    ['Needs attention', issues + confErr, `${issues} enrolment, ${confErr} exam`]
+  ].map(([l, n, s], i) => `<div class="card ${i === 5 && n ? 'card-alert' : ''}"><div class="card-n">${n}</div><div class="card-l">${l}</div><div class="card-s">${esc(s)}</div></div>`).join('');
+
+  dashAlerts = computeAlerts();
+  $('#dash-alerts').innerHTML = dashAlerts.map((a, i) => `
+    <div class="alert alert-${a.kind}">
+      <div class="alert-main"><b>${esc(a.title)}</b>${a.detail ? `<div class="small">${esc(a.detail)}</div>` : ''}</div>
+      <div class="alert-actions">
+        ${a.adminAct ? `<button class="btn btn-sm admin-only" data-act="alertact" data-i="${i}">${a.adminAct === 'bulk' ? 'Assign now' : 'Re-match now'}</button>` : ''}
+        ${a.go ? `<button class="btn btn-sm" data-act="alertgo" data-i="${i}">${esc(a.label || 'Open')}</button>` : ''}
+      </div>
+    </div>`).join('');
+
+  const W = workload();
+  const includeAll = $('#work-all').checked;
+  const inv = {};
+  S.exams.forEach((e) => (e.InvigilatorTeacherCodes || []).forEach((cde) => { inv[cde] = (inv[cde] || 0) + 1; }));
+  let rows = S.staff.filter((s) => includeAll || isTeachingRole(s.Role) || W[s.TeacherCode]).map((s) => {
+    const w = W[s.TeacherCode];
+    return { code: s.TeacherCode, name: s.Name, role: s.Role, students: w ? w.students.size : 0, units: w ? w.units.size : 0, classes: w ? w.classes.size : 0, subjects: w ? w.subjects.size : 0, inv: inv[s.TeacherCode] || 0 };
+  });
+  const sort = UI.f.workSort;
+  rows.sort((a, b) => sort === 'name' ? natCompare(a.name, b.name) : (b[sort] - a[sort]) || natCompare(a.name, b.name));
+  $('#work-sort').value = sort;
+  const max = Math.max(1, ...rows.map((r) => r.students));
+  $('#dash-work').innerHTML = `<table class="data"><thead><tr><th>Code</th><th>Name</th><th>Role</th><th class="num">Students</th><th class="load-col">Load</th><th class="num">Subjects / groups</th><th class="num">Classes</th><th class="num">Invigilations</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr class="clickable" data-act="teacher" data-code="${esc(r.code)}" tabindex="0">
+      <td><b>${esc(r.code)}</b></td><td>${esc(r.name)}</td><td><small>${esc(r.role)}</small></td>
+      <td class="num">${r.students}</td><td><div class="bar bar-ok"><div class="bar-fill" style="width:${Math.round((r.students / max) * 100)}%"></div></div></td>
+      <td class="num">${r.units}</td><td class="num">${r.classes}</td><td class="num">${r.inv}</td></tr>`).join('') || '<tr><td colspan="8" class="empty">No staff yet.</td></tr>'}
+    </tbody></table>`;
+}
+
+function openTeacherDetail(code) {
+  const c = ctx();
+  const w = workload()[code];
+  const staff = c.staffByCode[code] || { Name: code, Role: '' };
+  const units = w ? [...w.units.values()].sort((a, b) => natCompare(a.label, b.label)) : [];
+  const duties = examsForInvigilator(c, code);
+  openModal({
+    title: `${code} - ${staff.Name}`, wide: true,
+    body: `
+      <p class="muted">${esc(staff.Role)} &middot; ${w ? w.students.size : 0} unique students &middot; ${units.length} subject/group units &middot; ${w ? w.classes.size : 0} classes</p>
+      <h3>Teaching</h3>
+      <table class="data"><thead><tr><th>Subject / group</th><th class="num">Students</th></tr></thead><tbody>
+      ${units.map((u) => `<tr><td>${esc(u.label)}</td><td class="num">${u.students.size}</td></tr>`).join('') || '<tr><td colspan="2" class="empty">No teaching units.</td></tr>'}</tbody></table>
+      <h3>Exam invigilation</h3>
+      <table class="data"><thead><tr><th>Date</th><th>Time</th><th>Exam</th><th>Venue</th></tr></thead><tbody>
+      ${duties.map((e) => `<tr><td>${esc(fmtDate(e.Date))}</td><td>${esc(e.StartTime)}-${esc(e.EndTime)}</td><td>${esc(subjectName(e.SubjectID))} ${esc(e.PaperName)} (G${e.Grade})</td><td>${esc((c.venueById[e.VenueID] || {}).Name || e.VenueID)}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">No invigilation duties.</td></tr>'}</tbody></table>`,
+    footer: [
+      { label: 'Print schedule', onClick: () => { printHtml(teacherSheetHtml(code)); return false; } },
+      { label: 'Download CSV', onClick: () => { csvTeacher(code); return false; } },
+      { label: 'Close' }
+    ]
+  });
+}
+
+/* =====================================================================
+   VIEWS registry (filled progressively below)
+   ===================================================================== */
+const VIEWS = {};
+VIEWS.dashboard = { build: dashboardBuild, refresh: dashboardRefresh };
+
+/* =====================================================================
+   7. Students
+   ===================================================================== */
+
+const SUBJECT_ORDER = () => Object.fromEntries(S.subjects.map((s, i) => [s.Name, i]));
+
+function chipsHtml(st, ev) {
+  const c = ctx();
+  const order = SUBJECT_ORDER();
+  const names = Object.keys(st.EnrolledSubjects || {}).sort((a, b) => (order[a] ?? 99) - (order[b] ?? 99));
+  return names.map((n) => {
+    const sub = c.subjectByName[n];
+    const g = st.EnrolledSubjects[n];
+    const extra = ev.extras.includes(n);
+    const teachers = teachersFor(c, st, n, g);
+    const title = `${n} - group ${g}${teachers.length ? ' - ' + teachers.join(', ') : ' - no teacher mapped'}${extra ? ' - EXTRA subject' : ''}`;
+    return `<span class="chip ${extra ? 'chip-extra' : ''} ${!teachers.length ? 'chip-noteacher' : ''}" title="${esc(title)}">${esc(sub ? sub.SubjectID : n)}<small>${esc(g)}</small>${extra ? '<em>Extra</em>' : ''}</span>`;
+  }).join('') || '<span class="muted">none</span>';
+}
+
+function statusBadges(st, ev) {
+  const out = [];
+  if (ev.issues.noStream) out.push(badge('No stream', 'warn', 'Set the class stream so the subject rules can be checked'));
+  if (ev.issues.missing) out.push(badge(`Missing ${ev.missing.length}`, 'bad', ev.missing.map(missingLabel).join('; ')));
+  if (ev.hasException) out.push(badge(ev.missing.length ? `Exception (${ev.missing.length} waived)` : 'Exception', 'exc', st.SubjectOverrideNotes || 'Approved exception'));
+  else if (ev.hasNotes) out.push(badge('Note', 'info', st.SubjectOverrideNotes));
+  if (ev.extras.length) out.push(badge(`+${ev.extras.length} Extra`, 'extra', ev.extras.join(', ')));
+  if (ev.ieConflicts.length) out.push(badge('IE conflict', 'warn', 'Intensive English students should not take: ' + ev.ieConflicts.join(', ')));
+  if (st.IntensiveEnglish) out.push(badge('IE', 'ie', 'Intensive English'));
+  if (!ev.issues.missing && !ev.issues.noStream && !ev.extras.length && !ev.hasException && !ev.hasNotes) out.push(badge('OK', 'ok'));
+  return out.join(' ');
+}
+
+/** Apply student filters (shared by Students tab and Exports). */
+function filterStudents(f) {
+  const c = ctx();
+  const q = (f.q || '').trim().toLowerCase();
+  return S.students.filter((s) => {
+    const ev = c.evals[s.StudentID];
+    if (q && !(s.Name.toLowerCase().includes(q) || s.StudentID.toLowerCase().includes(q))) return false;
+    if (f.cls && s.Class !== f.cls) return false;
+    if (f.grade && String(s.Grade) !== String(f.grade)) return false;
+    if (f.stream && (ev.req.stream || s.Stream || '') !== f.stream) return false;
+    if (f.subject) {
+      const g = (s.EnrolledSubjects || {})[f.subject];
+      if (g === undefined) return false;
+      if (f.group && g !== f.group) return false;
+    }
+    switch (f.status) {
+      case 'missing': if (!ev.issues.missing) return false; break;
+      case 'extra': if (!ev.issues.extra) return false; break;
+      case 'exception': if (!ev.issues.exception) return false; break;
+      case 'ie': if (!s.IntensiveEnglish) return false; break;
+      case 'nostream': if (!ev.issues.noStream) return false; break;
+      case 'ok': if (ev.issues.missing || ev.issues.noStream) return false; break;
+      default: break;
+    }
+    return true;
+  });
+}
+
+function fillSelect(sel, opts, value, blank) {
+  const sig = JSON.stringify([opts, blank]);
+  if (sel.dataset.sig !== sig) {
+    sel.innerHTML = options(opts, value, { blank });
+    sel.dataset.sig = sig;
+  }
+  sel.value = value ?? '';
+}
+
+function groupCodesFor(subjectName) {
+  const sub = ctx().subjectByName[subjectName];
+  const codes = new Set(Object.keys((sub && sub.Groups) || {}));
+  S.students.forEach((s) => { const g = (s.EnrolledSubjects || {})[subjectName]; if (g) codes.add(g); });
+  return [...codes].sort(natCompare);
+}
+
+function studentsBuild() {
+  const root = $('#view-students');
+  root.innerHTML = `
+    <div class="toolbar">
+      <input type="search" id="st-q" class="cell-input grow" placeholder="Search name or student ID" aria-label="Search students">
+      <select id="st-cls" class="cell-input" aria-label="Class"></select>
+      <select id="st-grade" class="cell-input" aria-label="Grade"></select>
+      <select id="st-stream" class="cell-input" aria-label="Stream"></select>
+      <select id="st-subject" class="cell-input" aria-label="Subject"></select>
+      <select id="st-group" class="cell-input" aria-label="Group"></select>
+      <select id="st-status" class="cell-input" aria-label="Status"></select>
+    </div>
+    <div class="toolbar">
+      <span class="muted" id="st-summary"></span><span class="spacer"></span>
+      <button class="btn btn-primary admin-only" data-act="add">+ Add student</button>
+      <button class="btn" data-act="csv">Download CSV</button>
+      <button class="btn" data-act="print">Print list</button>
+    </div>
+    <div class="bulkbar admin-only" id="st-bulk" hidden>
+      <b id="st-bulk-n"></b>
+      <button class="btn btn-sm" data-act="bulk-add">Enrol in subject...</button>
+      <button class="btn btn-sm" data-act="bulk-remove">Remove subject...</button>
+      <button class="btn btn-sm" data-act="bulk-auto">Apply auto-assign rules</button>
+      <button class="btn btn-sm" data-act="bulk-exc-on">Mark approved exception</button>
+      <button class="btn btn-sm" data-act="bulk-exc-off">Clear exception</button>
+      <button class="btn btn-sm btn-danger" data-act="bulk-del">Delete</button>
+      <button class="btn btn-sm" data-act="bulk-clear">Clear selection</button>
+    </div>
+    <div class="table-wrap" id="st-table"></div>
+    <div class="pager" id="st-pager"></div>`;
+  const f = UI.f.students;
+  const set = (id, key) => $(id, root).addEventListener('input', debounce((e) => { f[key] = e.target.value; f.page = 1; if (key === 'subject') f.group = ''; studentsRefresh(); }, 120));
+  set('#st-q', 'q'); ['#st-cls:cls', '#st-grade:grade', '#st-stream:stream', '#st-subject:subject', '#st-group:group', '#st-status:status'].forEach((p) => {
+    const [id, key] = p.split(':'); $(id, root).addEventListener('change', (e) => { f[key] = e.target.value; f.page = 1; if (key === 'subject') f.group = ''; studentsRefresh(); });
+  });
+  bindActions(root, {
+    add: () => openStudentEditor(null),
+    csv: () => csvStudents(filterStudents(f)),
+    print: () => printHtml(studentListSheet(filterStudents(f), 'Student list', describeStudentFilter(f))),
+    edit: (t) => { UI.editing.students = t.dataset.id; studentsRefresh(true); },
+    cancel: () => endEdit('students'),
+    save: (t) => saveStudentInline(t.dataset.id),
+    full: (t) => openStudentEditor(t.dataset.id),
+    del: (t) => deleteStudents([t.dataset.id]),
+    slip: (t) => { UI.exportsPreset = { student: t.dataset.id }; showTab('exports'); },
+    page: (t) => { f.page = Number(t.dataset.p); studentsRefresh(); },
+    'bulk-add': () => openBulkEnrolModal([...UI.selected], 'add'),
+    'bulk-remove': () => openBulkEnrolModal([...UI.selected], 'remove'),
+    'bulk-auto': async () => { const list = S.students.filter((s) => UI.selected.has(s.StudentID)); try { toast(describeAutoAssign(await autoAssignStudents(list)), 'success', 6000); } catch (e) { /* reported */ } },
+    'bulk-exc-on': () => bulkException(true),
+    'bulk-exc-off': () => bulkException(false),
+    'bulk-del': () => deleteStudents([...UI.selected]),
+    'bulk-clear': () => { UI.selected.clear(); studentsRefresh(); }
+  });
+  root.addEventListener('change', (e) => {
+    const t = e.target;
+    if (t.matches('[data-sel]')) { if (t.checked) UI.selected.add(t.dataset.id); else UI.selected.delete(t.dataset.id); updateBulkBar(); }
+    if (t.matches('#st-selall')) {
+      const ids = filterStudents(UI.f.students).map((s) => s.StudentID);
+      ids.forEach((id) => (t.checked ? UI.selected.add(id) : UI.selected.delete(id)));
+      studentsRefresh();
+    }
+  });
+}
+
+function describeStudentFilter(f) {
+  const bits = [];
+  if (f.cls) bits.push('Class ' + f.cls);
+  if (f.grade) bits.push('Grade ' + f.grade);
+  if (f.stream) bits.push(f.stream);
+  if (f.subject) bits.push(f.subject + (f.group ? ' group ' + f.group : ''));
+  if (f.status) bits.push('status: ' + f.status);
+  if (f.q) bits.push(`search "${f.q}"`);
+  return bits.join(' - ') || 'All students';
+}
+
+function updateBulkBar() {
+  const bar = $('#st-bulk');
+  if (!bar) return;
+  bar.hidden = UI.selected.size === 0;
+  $('#st-bulk-n').textContent = `${UI.selected.size} selected`;
+}
+
+function studentsRefresh() {
+  const root = $('#view-students');
+  const f = UI.f.students;
+  const c = ctx();
+  fillSelect($('#st-cls', root), S.classes.map((x) => x.ClassID), f.cls, 'All classes');
+  fillSelect($('#st-grade', root), GRADES.map(String), f.grade, 'All grades');
+  fillSelect($('#st-stream', root), [STREAM.LOWER, ...UPPER_STREAMS], f.stream, 'All streams');
+  fillSelect($('#st-subject', root), S.subjects.map((s) => s.Name), f.subject, 'All subjects');
+  fillSelect($('#st-group', root), f.subject ? groupCodesFor(f.subject) : [], f.group, f.subject ? 'All groups' : 'Group (pick subject)');
+  $('#st-group', root).disabled = !f.subject;
+  fillSelect($('#st-status', root), [
+    { value: 'missing', label: 'Missing required' }, { value: 'extra', label: 'Takes extra subjects' }, { value: 'exception', label: 'Manual exception / note' },
+    { value: 'ie', label: 'Intensive English' }, { value: 'nostream', label: 'Class has no stream' }, { value: 'ok', label: 'Compliant' }], f.status, 'Any status');
+  if ($('#st-q', root) !== document.activeElement) $('#st-q', root).value = f.q;
+
+  const list = filterStudents(f);
+  const PAGE = 100;
+  const pages = Math.max(1, Math.ceil(list.length / PAGE));
+  if (f.page > pages) f.page = pages;
+  const slice = list.slice((f.page - 1) * PAGE, f.page * PAGE);
+  $('#st-summary', root).textContent = `${list.length} of ${S.students.length} students`;
+  const editing = UI.editing.students;
+  const allSel = list.length > 0 && list.every((s) => UI.selected.has(s.StudentID));
+
+  const rowHtml = (s) => {
+    const ev = c.evals[s.StudentID];
+    const std = ev.req.standard;
+    const count = `<small class="muted" title="Enrolled subjects / standard for this grade and stream">${ev.count}${std ? ' / ' + std : ''}</small>`;
+    if (editing === s.StudentID) {
+      return `<tr class="editing" data-id="${esc(s.StudentID)}">
+        <td class="admin-only"></td><td>${esc(s.StudentID)}</td>
+        <td>${inputHtml({ f: 'Name', value: s.Name, w: 'w-name' })}</td>
+        <td>${selectHtml({ f: 'Gender', opts: ['M', 'F'], value: s.Gender })}</td>
+        <td>${selectHtml({ f: 'Class', opts: S.classes.map((x) => x.ClassID), value: s.Class })}</td>
+        <td>${esc(ev.req.stream || '-')}</td>
+        <td class="admin-only">${inputHtml({ f: 'BirthDate', type: 'date', value: s.BirthDate })}</td>
+        <td><label class="check"><input type="checkbox" data-f="IntensiveEnglish" ${s.IntensiveEnglish ? 'checked' : ''}> IE</label></td>
+        <td>${chipsHtml(s, ev)}</td>
+        <td><label class="check"><input type="checkbox" data-f="ApprovedException" ${s.ApprovedException ? 'checked' : ''}> Approved exception</label>
+          ${inputHtml({ f: 'SubjectOverrideNotes', value: s.SubjectOverrideNotes || '', ph: 'Override notes' })}</td>
+        <td class="actions admin-only"><button class="btn btn-sm btn-primary" data-act="save" data-id="${esc(s.StudentID)}">Save</button> <button class="btn btn-sm" data-act="cancel">Cancel</button></td></tr>`;
+    }
+    return `<tr data-id="${esc(s.StudentID)}" class="${ev.issues.missing ? 'row-bad' : ''}">
+      <td class="admin-only"><input type="checkbox" data-sel data-id="${esc(s.StudentID)}" ${UI.selected.has(s.StudentID) ? 'checked' : ''} aria-label="Select ${esc(s.Name)}"></td>
+      <td><b>${esc(s.StudentID)}</b></td><td>${esc(s.Name)}</td><td>${esc(s.Gender)}</td><td>${esc(s.Class)}</td>
+      <td><small>${esc(ev.req.stream || s.Stream || '-')}</small></td>
+      <td class="admin-only"><small>${esc(fmtBirth(s.BirthDate))}</small></td>
+      <td>${s.IntensiveEnglish ? badge('IE', 'ie') : ''}</td>
+      <td class="chips">${chipsHtml(s, ev)} ${count}</td>
+      <td>${statusBadges(s, ev)}</td>
+      <td class="actions"><button class="btn btn-sm" data-act="slip" data-id="${esc(s.StudentID)}" title="Open subject list and exam slip">Slip</button>
+        <span class="admin-only"><button class="btn btn-sm" data-act="full" data-id="${esc(s.StudentID)}">Subjects</button>
+        <button class="btn btn-sm" data-act="edit" data-id="${esc(s.StudentID)}">Edit</button>
+        <button class="btn btn-sm btn-danger-ghost" data-act="del" data-id="${esc(s.StudentID)}" aria-label="Delete ${esc(s.Name)}">Delete</button></span></td></tr>`;
+  };
+
+  $('#st-table', root).innerHTML = `<table class="data students-table"><thead><tr>
+      <th class="admin-only"><input type="checkbox" id="st-selall" ${allSel ? 'checked' : ''} aria-label="Select all filtered"></th>
+      <th>ID</th><th>Name</th><th>Sex</th><th>Class</th><th>Stream</th><th class="admin-only">Born</th><th>IE</th><th>Subjects <small class="muted">(ID + group)</small></th><th>Status</th><th></th></tr></thead>
+      <tbody>${slice.map(rowHtml).join('') || '<tr><td colspan="11" class="empty">No students match.</td></tr>'}</tbody></table>`;
+  $('#st-pager', root).innerHTML = pages > 1
+    ? Array.from({ length: pages }, (_, i) => `<button class="btn btn-sm ${i + 1 === f.page ? 'btn-primary' : ''}" data-act="page" data-p="${i + 1}">${i + 1}</button>`).join('')
+    : '';
+  updateBulkBar();
+}
+
+async function saveStudentInline(id) {
+  const row = $(`#st-table tr[data-id="${CSS.escape(id)}"]`);
+  const v = rowValues(row);
+  const prev = ctx().studentById[id];
+  if (!v.Name) { toast('Name is required.', 'error'); return; }
+  const cls = ctx().classById[v.Class];
+  const grade = gradeOfClass(v.Class);
+  const data = {
+    ...stripMeta(prev), Name: v.Name,
+    Gender: v.Gender, Class: v.Class, Grade: grade, BirthDate: v.BirthDate || '',
+    IntensiveEnglish: !!v.IntensiveEnglish, ApprovedException: !!v.ApprovedException, SubjectOverrideNotes: v.SubjectOverrideNotes || ''
+  };
+  data.Stream = grade >= 7 && grade <= 9 ? STREAM.LOWER : (v.Class !== prev.Class ? ((cls && cls.Stream) || '') : prev.Stream || (cls && cls.Stream) || '');
+  try {
+    await saveDoc('students', id, data);
+    endEdit('students');
+    toast('Student saved.', 'success');
+    if (!prev.IntensiveEnglish && data.IntensiveEnglish && grade >= 7 && grade <= 9 && !data.ApprovedException) {
+      const ok = await confirmDialog(`Apply the Intensive English rule to <b>${esc(data.Name)}</b> now? History, Arabic Foreign Language, Islamic History and English First/Second Language will be removed and IE - Grammar, Listening and Reading added.`, { okLabel: 'Apply IE rule' });
+      if (ok) {
+        const r = autoAssignEnrolment(data, ctx().classById[data.Class], ctx().subjectByName);
+        await mergeDoc('students', id, { EnrolledSubjects: r.enrolled });
+        toast('Intensive English rule applied.', 'success');
+      }
+    }
+  } catch (e) { /* reported */ }
+}
+
+function stripMeta(o) { const x = { ...o }; Object.keys(x).forEach((k) => { if (k.startsWith('_')) delete x[k]; }); return x; }
+
+async function deleteStudents(ids) {
+  if (!ids.length) return;
+  requireAdmin();
+  const ok = await confirmDialog(`Delete <b>${ids.length}</b> student record(s)? They are also removed from exam seat lists the next time lists are re-matched.`, { danger: true, okLabel: 'Delete' });
+  if (!ok) return;
+  try {
+    await runBatch(ids.map((id) => ({ type: 'delete', col: COL.students, id: docId(id) })));
+    ids.forEach((id) => UI.selected.delete(id));
+    toast(`${ids.length} student(s) deleted.`, 'success');
+  } catch (e) { /* reported */ }
+}
+
+async function bulkException(on) {
+  const ids = [...UI.selected];
+  if (!ids.length) return;
+  try {
+    await runBatch(ids.map((id) => ({ type: 'merge', col: COL.students, id: docId(id), data: { ApprovedException: on } })));
+    toast(`${ids.length} student(s) ${on ? 'marked as approved exception' : 'exception cleared'}.`, 'success');
+  } catch (e) { /* reported */ }
+}
+
+function openBulkEnrolModal(ids, mode) {
+  if (!ids.length) return;
+  requireAdmin();
+  const adding = mode === 'add';
+  const m = openModal({
+    title: adding ? `Enrol ${ids.length} student(s) in a subject` : `Remove a subject from ${ids.length} student(s)`,
+    body: `<div class="form-grid">
+      <div class="full"><label class="lbl" for="be-sub">Subject</label><select id="be-sub" class="cell-input">${options(S.subjects.map((s) => s.Name), '')}</select></div>
+      ${adding ? `<div><label class="lbl" for="be-grp">Group code</label><input id="be-grp" class="cell-input" list="be-dl"><datalist id="be-dl"></datalist></div>
+      <div class="check-wrap"><label class="check"><input type="checkbox" id="be-over" checked> Overwrite the group if already enrolled</label></div>` : ''}
+      <div class="full note">Students with an approved exception are changed too - this is a manual action. Extra subjects are allowed and will be tagged, not blocked.</div></div>`,
+    footer: [
+      { label: 'Cancel' },
+      {
+        label: adding ? 'Enrol' : 'Remove', kind: 'primary',
+        onClick: async () => {
+          const sub = $('#be-sub', m.el).value;
+          const grp = adding ? ($('#be-grp', m.el).value.trim() || defaultGroupFor(ctx().subjectByName[sub])) : '';
+          const over = adding && $('#be-over', m.el).checked;
+          const ops = [];
+          for (const id of ids) {
+            const st = ctx().studentById[id];
+            if (!st) continue;
+            const e = { ...(st.EnrolledSubjects || {}) };
+            if (adding) { if (e[sub] === undefined || over) e[sub] = grp; else continue; }
+            else { if (e[sub] === undefined) continue; delete e[sub]; }
+            ops.push({ type: 'merge', col: COL.students, id: docId(id), data: { EnrolledSubjects: e } });
+          }
+          if (ops.length) await runBatch(ops);
+          toast(`${ops.length} student(s) updated.`, 'success');
+        }
+      }
+    ],
+    onOpen: (api) => {
+      if (!adding) return;
+      const upd = () => {
+        const sub = $('#be-sub', api.el).value;
+        $('#be-dl', api.el).innerHTML = groupCodesFor(sub).map((g) => `<option value="${esc(g)}">`).join('');
+        $('#be-grp', api.el).value = defaultGroupFor(ctx().subjectByName[sub]);
+      };
+      $('#be-sub', api.el).addEventListener('change', upd); upd();
+    }
+  });
+}
+
+/* ---------- Full student editor (subjects, manual override) ---------- */
+
+function openStudentEditor(id) {
+  requireAdmin();
+  const c = ctx();
+  const isNew = !id;
+  const st = isNew
+    ? { StudentID: '', Name: '', Gender: 'M', Class: UI.f.students.cls || (S.classes[0] || {}).ClassID || '', Grade: null, Stream: '', IntensiveEnglish: false, BirthDate: '', EnrolledSubjects: {}, SubjectOverrideNotes: '', ApprovedException: false }
+    : stripMeta(c.studentById[id]);
+  const order = SUBJECT_ORDER();
+  const allSubs = [...S.subjects.map((s) => s.Name)];
+  Object.keys(st.EnrolledSubjects || {}).forEach((n) => { if (!allSubs.includes(n)) allSubs.push(n); });
+  allSubs.sort((a, b) => (order[a] ?? 99) - (order[b] ?? 99));
+
+  const enrolRows = allSubs.map((n, i) => {
+    const g = (st.EnrolledSubjects || {})[n];
+    const groups = groupCodesFor(n);
+    return `<div class="enrol-row" data-sub="${esc(n)}">
+      <label class="check"><input type="checkbox" data-en ${g !== undefined ? 'checked' : ''}> <span>${esc(n)}</span></label>
+      <input class="cell-input grp" data-grp list="dl-en-${i}" value="${esc(g !== undefined ? g : defaultGroupFor(c.subjectByName[n] || { Name: n }))}" aria-label="Group for ${esc(n)}">
+      <datalist id="dl-en-${i}">${groups.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+      <span class="enrol-tag"></span></div>`;
+  }).join('');
+
+  let root = null;
+  const m = openModal({
+    title: isNew ? 'Add student' : `${st.Name} - ${st.StudentID}`,
+    wide: true,
+    body: `
+      <div class="editor-grid">
+        <div>
+          <div class="form-grid">
+            <div><label class="lbl" for="se-id">StudentID</label><input id="se-id" class="cell-input" value="${esc(st.StudentID)}" ${isNew ? '' : 'readonly'} placeholder="e.g. IS4418"></div>
+            <div><label class="lbl" for="se-gender">Gender</label><select id="se-gender" class="cell-input">${options(['M', 'F'], st.Gender)}</select></div>
+            <div class="full"><label class="lbl" for="se-name">Name</label><input id="se-name" class="cell-input" value="${esc(st.Name)}"></div>
+            <div><label class="lbl" for="se-class">Class</label><select id="se-class" class="cell-input">${options(S.classes.map((x) => x.ClassID), st.Class)}</select></div>
+            <div><label class="lbl" for="se-stream">Stream</label><select id="se-stream" class="cell-input"></select></div>
+            <div><label class="lbl" for="se-birth">Birth date</label><input id="se-birth" type="date" class="cell-input" value="${esc(st.BirthDate || '')}"></div>
+            <div class="check-wrap"><label class="check"><input type="checkbox" id="se-ie" ${st.IntensiveEnglish ? 'checked' : ''}> Intensive English (Grades 7-9)</label></div>
+            <div class="full check-wrap"><label class="check"><input type="checkbox" id="se-exc" ${st.ApprovedException ? 'checked' : ''}> <b>Approved exception</b> - do not flag missing subjects, skip auto-assign</label></div>
+            <div class="full"><label class="lbl" for="se-notes">Subject override notes</label><textarea id="se-notes" class="cell-input" rows="2" placeholder="Reason for the manual exception">${esc(st.SubjectOverrideNotes || '')}</textarea></div>
+          </div>
+          <div class="panel-sub" id="se-status"></div>
+        </div>
+        <div>
+          <div class="btn-row"><button type="button" class="btn btn-sm" id="se-auto">Apply auto-assign rules</button><button type="button" class="btn btn-sm" id="se-clear">Clear all</button></div>
+          <div class="enrol-grid" id="se-enrol">${enrolRows}</div>
+        </div>
+      </div>`,
+    footer: [
+      { label: 'Cancel' },
+      {
+        label: isNew ? 'Add student' : 'Save changes', kind: 'primary',
+        onClick: async () => {
+          const d = readDraft();
+          const sid = $('#se-id', root).value.trim();
+          if (!sid) { toast('StudentID is required.', 'error'); return false; }
+          if (isNew && ctx().studentById[sid]) { toast(`StudentID ${sid} already exists.`, 'error'); return false; }
+          if (!d.Name) { toast('Name is required.', 'error'); return false; }
+          if (!d.Class) { toast('Pick a class.', 'error'); return false; }
+          const data = { ...st, ...d, StudentID: sid };
+          await saveDoc('students', sid, data);
+          toast(isNew ? 'Student added.' : 'Student saved.', 'success');
+        }
+      }
+    ],
+    onOpen: (api) => { root = api.el; wire(api); }
+  });
+
+  function readDraft() {
+    const cls = $('#se-class', root).value;
+    const grade = gradeOfClass(cls);
+    const enrolled = {};
+    $$('.enrol-row', root).forEach((r) => {
+      if ($('[data-en]', r).checked) enrolled[r.dataset.sub] = $('[data-grp]', r).value.trim() || defaultGroupFor(c.subjectByName[r.dataset.sub] || { Name: r.dataset.sub });
+    });
+    return {
+      Name: $('#se-name', root).value.trim(), Gender: $('#se-gender', root).value, Class: cls, Grade: grade,
+      Stream: grade >= 7 && grade <= 9 ? STREAM.LOWER : $('#se-stream', root).value,
+      BirthDate: $('#se-birth', root).value, IntensiveEnglish: $('#se-ie', root).checked,
+      ApprovedException: $('#se-exc', root).checked, SubjectOverrideNotes: $('#se-notes', root).value.trim(), EnrolledSubjects: enrolled
+    };
+  }
+
+  function wire(api) {
+    const streamSel = $('#se-stream', api.el);
+    const syncStream = (reset) => {
+      const cls = $('#se-class', api.el).value;
+      const grade = gradeOfClass(cls);
+      if (grade >= 7 && grade <= 9) { streamSel.innerHTML = options([STREAM.LOWER], STREAM.LOWER); streamSel.disabled = true; return; }
+      streamSel.disabled = false;
+      const cur = reset ? ((c.classById[cls] || {}).Stream || '') : (streamSel.value || st.Stream || (c.classById[cls] || {}).Stream || '');
+      streamSel.innerHTML = options(UPPER_STREAMS, cur, { blank: '- not set -' });
+    };
+    syncStream(false);
+    const live = () => {
+      const d = readDraft();
+      const ev = evaluateStudent({ ...st, ...d }, c.classById[d.Class]);
+      const tags = {};
+      ev.extras.forEach((x) => { tags[x] = 'extra'; });
+      $$('.enrol-row', api.el).forEach((r) => {
+        const n = r.dataset.sub;
+        const tag = $('.enrol-tag', r);
+        tag.innerHTML = tags[n] ? badge('Extra', 'extra') : (ev.req.core.includes(n) ? badge('Core', 'core') : '');
+        r.classList.toggle('on', $('[data-en]', r).checked);
+      });
+      $('#se-status', api.el).innerHTML = `
+        <h3>Curriculum check <small class="muted">${esc(ev.req.mode === 'unassigned' ? 'stream not set' : (ev.req.stream || '') + (ev.req.ie ? ' + Intensive English' : ''))}</small></h3>
+        ${ev.req.mode === 'unassigned' ? '<p class="text-warn">Pick a stream (Science or Humanities/Ghazali) to check the rules for this Grade 10-11 student.</p>' : `
+        <p><b>${ev.count}</b> subject(s) enrolled &middot; standard ${ev.req.standard}${ev.extras.length ? ` &middot; ${badge(ev.extras.length + ' extra', 'extra')}` : ''}${d.ApprovedException ? ' ' + badge('Exception', 'exc') : ''}</p>
+        ${ev.missing.length ? `<ul class="warn-list ${d.ApprovedException ? 'muted-list' : ''}">${ev.missing.map((x) => `<li>${esc(missingLabel(x))}${x.type === 'slot' ? ` <small>(${esc(x.options.join(' / '))})</small>` : ''}</li>`).join('')}</ul>` : '<p class="text-ok">All required subjects and track choices are covered.</p>'}
+        ${ev.ieConflicts.length ? `<p class="text-warn">Intensive English students should not take: ${esc(ev.ieConflicts.join(', '))}</p>` : ''}`}`;
+    };
+    api.el.addEventListener('input', live);
+    api.el.addEventListener('change', (e) => { if (e.target.id === 'se-class') syncStream(true); live(); });
+    $('#se-auto', api.el).addEventListener('click', () => {
+      const d = readDraft();
+      const r = autoAssignEnrolment({ ...st, ...d }, c.classById[d.Class], c.subjectByName);
+      $$('.enrol-row', api.el).forEach((row) => {
+        const n = row.dataset.sub;
+        const on = r.enrolled[n] !== undefined;
+        $('[data-en]', row).checked = on;
+        if (on) $('[data-grp]', row).value = r.enrolled[n];
+      });
+      live();
+      toast(r.req.mode === 'unassigned' ? 'Set a stream first to apply Grade 10-11 rules.' : `Added ${r.added.length}, removed ${r.removed.length} subject(s).`, 'info');
+    });
+    $('#se-clear', api.el).addEventListener('click', () => { $$('[data-en]', api.el).forEach((i) => { i.checked = false; }); live(); });
+    live();
+  }
+}
+
+/* =====================================================================
+   8. Generic editable grid + Classes / Subjects / Staff / Teaching
+   ===================================================================== */
+
+function gridHtml({ cols, rows, key, editingId, blank, rowClass, actions, empty = 'Nothing here yet.' }) {
+  const head = cols.map((c) => `<th class="${c.cls || ''} ${c.admin ? 'admin-only' : ''}">${c.h || ''}</th>`).join('') + '<th class="admin-only"></th>';
+  const renderRow = (r, isNew) => {
+    const editing = isNew || key(r) === editingId;
+    const cells = cols.map((c) => `<td class="${c.cls || ''} ${c.admin ? 'admin-only' : ''}">${editing && c.edit ? c.edit(r, isNew) : c.cell(r, isNew)}</td>`).join('');
+    const act = editing
+      ? `<button class="btn btn-sm btn-primary" data-act="save" data-id="${esc(isNew ? '__new__' : key(r))}">Save</button> <button class="btn btn-sm" data-act="cancel">Cancel</button>`
+      : actions(r);
+    return `<tr data-id="${esc(isNew ? '__new__' : key(r))}" class="${editing ? 'editing' : (rowClass ? rowClass(r) : '')}">${cells}<td class="actions admin-only">${act}</td></tr>`;
+  };
+  let body = (editingId === '__new__' && blank ? renderRow(blank(), true) : '') + rows.map((r) => renderRow(r, false)).join('');
+  if (!body) body = `<tr><td colspan="${cols.length + 1}" class="empty">${empty}</td></tr>`;
+  return `<table class="data"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+const rowOf = (container, id) => $(`tr[data-id="${CSS.escape(id)}"]`, container);
+
+/* ---------- Classes ---------- */
+
+function classesBuild() {
+  const root = $('#view-classes');
+  root.innerHTML = `
+    <div class="toolbar">
+      <span class="muted" id="cl-summary"></span><span class="spacer"></span>
+      <button class="btn btn-primary admin-only" data-act="bulk">Bulk class &amp; stream assignment</button>
+      <button class="btn admin-only" data-act="add">+ Add class</button>
+    </div>
+    <p class="muted small">ClassIDs are normalised: <code>10AG</code> in a student or assignment list matches <code>10G</code> here. Grades 7-9 are always <b>Lower</b>; Grades 10-11 need a stream (Science or Humanities/Ghazali).</p>
+    <div class="table-wrap" id="cl-table"></div>`;
+  bindActions(root, {
+    bulk: () => openBulkStreamModal(),
+    add: () => { UI.editing.classes = '__new__'; classesRefresh(); },
+    edit: (t) => { UI.editing.classes = t.dataset.id; classesRefresh(); },
+    cancel: () => endEdit('classes'),
+    save: (t) => saveClass(t.dataset.id),
+    stream: (t) => openBulkStreamModal([t.dataset.id]),
+    del: (t) => deleteClass(t.dataset.id)
+  });
+}
+
+function classesRefresh() {
+  const c = ctx();
+  $('#cl-summary').textContent = `${S.classes.length} classes, ${S.students.length} students`;
+  $('#cl-table').innerHTML = gridHtml({
+    rows: S.classes, key: (r) => r.ClassID, editingId: UI.editing.classes,
+    blank: () => ({ ClassID: '', Grade: null, Section: '', Stream: '', HomeroomTeacherCode: '', Capacity: null }),
+    empty: 'No classes yet. Use Seed Sample Data or Import.',
+    cols: [
+      { h: 'Class', cell: (r) => `<b>${esc(r.ClassID)}</b>`, edit: (r, n) => n ? inputHtml({ f: 'ClassID', ph: 'e.g. 10G', w: 'w-sm' }) : `<b>${esc(r.ClassID)}</b>` },
+      { h: 'Grade', cell: (r) => esc(r.Grade) },
+      { h: 'Section', cell: (r) => esc(r.Section || sectionOfClass(r.ClassID)) },
+      {
+        h: 'Stream', cell: (r) => r.Stream ? badge(r.Stream, r.Stream === STREAM.LOWER ? 'ie' : 'core') : (Number(r.Grade) >= 10 ? badge('not set', 'warn') : ''),
+        edit: (r, n) => (!n && Number(r.Grade) <= 9) ? badge(STREAM.LOWER, 'ie') : selectHtml({ f: 'Stream', opts: n ? [STREAM.LOWER, ...UPPER_STREAMS] : UPPER_STREAMS, value: r.Stream, blank: n ? '- by grade -' : '- not set -' })
+      },
+      {
+        h: 'Homeroom teacher', cell: (r) => r.HomeroomTeacherCode ? `${teacherTag(r.HomeroomTeacherCode)} <small class="muted">${esc(teacherName(r.HomeroomTeacherCode))}</small>` : '<span class="muted">-</span>',
+        edit: (r) => selectHtml({ f: 'HomeroomTeacherCode', opts: teacherOptions(teachingStaff().concat(S.staff.filter((s) => s.TeacherCode === r.HomeroomTeacherCode && !isTeachingRole(s.Role)))), value: r.HomeroomTeacherCode, blank: '- none -' })
+      },
+      { h: 'Capacity', cls: 'num', cell: (r) => (r.Capacity ?? '-'), edit: (r) => inputHtml({ f: 'Capacity', type: 'number', value: r.Capacity ?? '', w: 'w-sm' }) },
+      {
+        h: 'Students', cell: (r) => { const n = (c.studentsByClass[r.ClassID] || []).length; return Number(r.Capacity) ? bar(n, Number(r.Capacity)) : `${n}`; }
+      },
+      {
+        h: 'Needs attention', cell: (r) => {
+          const list = c.studentsByClass[r.ClassID] || [];
+          const m = list.filter((s) => c.evals[s.StudentID].issues.missing).length;
+          return m ? badge(`${m} missing`, 'bad') : (list.length ? badge('OK', 'ok') : '');
+        }
+      }
+    ],
+    actions: (r) => `<button class="btn btn-sm" data-act="stream" data-id="${esc(r.ClassID)}">Assign stream</button>
+      <button class="btn btn-sm" data-act="edit" data-id="${esc(r.ClassID)}">Edit</button>
+      <button class="btn btn-sm btn-danger-ghost" data-act="del" data-id="${esc(r.ClassID)}">Delete</button>`
+  });
+}
+
+async function saveClass(id) {
+  const row = rowOf($('#cl-table'), id);
+  const v = rowValues(row);
+  const isNew = id === '__new__';
+  const c = ctx();
+  const cid = isNew ? normalizeClassId(v.ClassID, S.classes.map((x) => x.ClassID)) : id;
+  if (!/^\d{1,2}[A-Z]+$/.test(cid)) { toast('ClassID must look like 10G or 11IN (grade + letters).', 'error'); return; }
+  const grade = gradeOfClass(cid);
+  if (grade < 7 || grade > 11) { toast('Grade must be between 7 and 11.', 'error'); return; }
+  if (isNew && c.classById[cid]) { toast(`Class ${cid} already exists.`, 'error'); return; }
+  const prev = c.classById[cid];
+  const stream = grade <= 9 ? STREAM.LOWER : (v.Stream || '');
+  const data = { ClassID: cid, Grade: grade, Section: sectionOfClass(cid), Stream: stream, HomeroomTeacherCode: v.HomeroomTeacherCode || '', Capacity: v.Capacity === null ? null : Number(v.Capacity) };
+  try {
+    const ops = [{ type: 'set', col: COL.classes, id: docId(cid), data }];
+    let moved = 0;
+    if (prev && prev.Stream !== stream) {
+      (c.studentsByClass[cid] || []).forEach((s) => { if (s.Stream !== stream) { ops.push({ type: 'merge', col: COL.students, id: docId(s.StudentID), data: { Stream: stream } }); moved++; } });
+    }
+    await runBatch(ops);
+    endEdit('classes');
+    toast(moved ? `Class saved. Stream updated for ${moved} student(s). Use "Assign stream" to also fill Core subjects.` : 'Class saved.', 'success', 5000);
+  } catch (e) { /* reported */ }
+}
+
+async function deleteClass(id) {
+  const n = (ctx().studentsByClass[id] || []).length;
+  const ok = await confirmDialog(`Delete class <b>${esc(id)}</b>?${n ? ` It still has <b>${n}</b> student(s); their records are kept but will point to a class that no longer exists.` : ''}`, { danger: true, okLabel: 'Delete' });
+  if (ok) { try { await removeDoc('classes', id); toast('Class deleted.', 'success'); } catch (e) { /* reported */ } }
+}
+
+/* ---------- Subjects ---------- */
+
+function subjectsBuild() {
+  const root = $('#view-subjects');
+  root.innerHTML = `
+    <div class="toolbar"><span class="muted" id="sj-summary"></span><span class="spacer"></span>
+      <button class="btn btn-primary admin-only" data-act="add">+ Add subject</button></div>
+    <p class="muted small">Groups map a group code (01, 02, Q1...) to the TeacherCode who teaches it. Exam papers feed the exam scheduler - add Paper 2, Paper 3... whenever needed. Grade-specific group teachers can be set under Teaching.</p>
+    <div class="table-wrap" id="sj-table"></div>`;
+  bindActions(root, {
+    add: () => openSubjectEditor(null),
+    edit: (t) => openSubjectEditor(t.dataset.id),
+    del: (t) => deleteSubject(t.dataset.id),
+    paper: (t) => addPaper(t.dataset.id)
+  });
+}
+
+function subjectsRefresh() {
+  const c = ctx();
+  const counts = {};
+  S.students.forEach((s) => Object.keys(s.EnrolledSubjects || {}).forEach((n) => { counts[n] = (counts[n] || 0) + 1; }));
+  $('#sj-summary').textContent = `${S.subjects.length} subjects`;
+  $('#sj-table').innerHTML = gridHtml({
+    rows: S.subjects, key: (r) => r.SubjectID, editingId: null,
+    empty: 'No subjects yet.',
+    cols: [
+      { h: 'ID', cell: (r) => `<b>${esc(r.SubjectID)}</b>` },
+      { h: 'Subject', cell: (r) => esc(r.Name) },
+      {
+        h: 'Groups &rarr; teacher', cell: (r) => Object.entries(r.Groups || {}).sort((a, b) => natCompare(a[0], b[0]))
+          .map(([g, t]) => `<span class="chip" title="${esc(teacherName(t))}">${esc(g)} &rarr; ${esc(t)}</span>`).join(' ') || '<span class="muted">no groups mapped</span>'
+      },
+      {
+        h: 'Exam papers', cell: (r) => (r.ExamPapers || []).map((p) => `<span class="chip chip-paper">${esc(p)}</span>`).join(' ')
+          + ` <button class="btn btn-sm admin-only" data-act="paper" data-id="${esc(r.SubjectID)}" title="Add the next paper">+ Add Paper</button>`
+      },
+      { h: 'Students', cls: 'num', cell: (r) => counts[r.Name] || 0 }
+    ],
+    actions: (r) => `<button class="btn btn-sm" data-act="edit" data-id="${esc(r.SubjectID)}">Edit</button>
+      <button class="btn btn-sm btn-danger-ghost" data-act="del" data-id="${esc(r.SubjectID)}">Delete</button>`
+  });
+}
+
+async function addPaper(subjectId) {
+  const sub = ctx().subjectById[subjectId];
+  if (!sub) return null;
+  const papers = [...(sub.ExamPapers || [])];
+  let n = papers.length + 1;
+  while (papers.includes(`Paper ${n}`)) n++;
+  const name = `Paper ${n}`;
+  papers.push(name);
+  try { await mergeDoc('subjects', subjectId, { ExamPapers: papers }); toast(`${name} added to ${sub.Name}.`, 'success'); return name; } catch (e) { return null; }
+}
+
+function openSubjectEditor(id) {
+  requireAdmin();
+  const c = ctx();
+  const isNew = !id;
+  const sub = isNew ? { SubjectID: '', Name: '', Groups: {}, ExamPapers: ['Paper 1'] } : stripMeta(c.subjectById[id]);
+  const teacherSel = (val) => {
+    const list = teachingStaff();
+    if (val && !list.find((s) => s.TeacherCode === val)) { const x = c.staffByCode[val]; list.push(x || { TeacherCode: val, Name: 'unknown' }); }
+    return `<select class="cell-input g-teacher">${options(teacherOptions(list), val, { blank: '- unassigned -' })}</select>`;
+  };
+  const groupRow = (code, t) => `<div class="kv-row"><input class="cell-input g-code" placeholder="Code (01, Q1)" value="${esc(code)}"> ${teacherSel(t)} <button type="button" class="icon-btn" data-rm aria-label="Remove group">&times;</button></div>`;
+  const paperRow = (p) => `<div class="kv-row"><input class="cell-input p-name" value="${esc(p)}"> <button type="button" class="icon-btn" data-rm aria-label="Remove paper">&times;</button></div>`;
+  const m = openModal({
+    title: isNew ? 'Add subject' : `Edit ${sub.Name}`,
+    wide: true,
+    body: `
+      <div class="form-grid">
+        <div><label class="lbl" for="sj-id">SubjectID</label><input id="sj-id" class="cell-input" value="${esc(sub.SubjectID)}" ${isNew ? '' : 'readonly'} placeholder="e.g. PHY"></div>
+        <div><label class="lbl" for="sj-name">Subject name</label><input id="sj-name" class="cell-input" value="${esc(sub.Name)}"></div>
+        <div class="full"><span class="lbl">Groups (code &rarr; TeacherCode)</span><div id="sj-groups">${Object.entries(sub.Groups || {}).sort((a, b) => natCompare(a[0], b[0])).map(([g, t]) => groupRow(g, t)).join('')}</div>
+          <button type="button" class="btn btn-sm" id="sj-addg">+ Add group</button></div>
+        <div class="full"><span class="lbl">Exam papers</span><div id="sj-papers">${(sub.ExamPapers || []).map(paperRow).join('')}</div>
+          <button type="button" class="btn btn-sm" id="sj-addp">+ Add Paper</button></div>
+      </div>`,
+    footer: [
+      { label: 'Cancel' },
+      {
+        label: isNew ? 'Add subject' : 'Save subject', kind: 'primary',
+        onClick: async () => {
+          const sid = $('#sj-id', m.el).value.trim().toUpperCase();
+          const name = $('#sj-name', m.el).value.trim();
+          if (!sid || !name) { toast('SubjectID and name are required.', 'error'); return false; }
+          if (isNew && (c.subjectById[sid] || c.subjectByName[name])) { toast('A subject with that ID or name already exists.', 'error'); return false; }
+          if (!isNew && name !== sub.Name && c.subjectByName[name]) { toast('Another subject already uses that name.', 'error'); return false; }
+          const Groups = {};
+          $$('#sj-groups .kv-row', m.el).forEach((r) => { const code = $('.g-code', r).value.trim().toUpperCase(); if (code) Groups[code] = $('.g-teacher', r).value; });
+          const ExamPapers = uniq($$('#sj-papers .p-name', m.el).map((i) => i.value.trim()).filter(Boolean));
+          const ops = [{ type: 'set', col: COL.subjects, id: docId(sid), data: { SubjectID: sid, Name: name, Groups, ExamPapers: ExamPapers.length ? ExamPapers : ['Paper 1'] } }];
+          let migrated = 0;
+          if (!isNew && name !== sub.Name) {
+            S.students.forEach((s) => {
+              if (s.EnrolledSubjects && s.EnrolledSubjects[sub.Name] !== undefined) {
+                const e = { ...s.EnrolledSubjects }; e[name] = e[sub.Name]; delete e[sub.Name];
+                ops.push({ type: 'merge', col: COL.students, id: docId(s.StudentID), data: { EnrolledSubjects: e } }); migrated++;
+              }
+            });
+          }
+          await runBatch(ops);
+          toast(`Subject saved${migrated ? `; renamed in ${migrated} student enrolment(s)` : ''}.`, 'success');
+        }
+      }
+    ]
+  });
+  $('#sj-addg', m.el).addEventListener('click', () => { $('#sj-groups', m.el).insertAdjacentHTML('beforeend', groupRow('', '')); });
+  $('#sj-addp', m.el).addEventListener('click', () => {
+    const n = $$('#sj-papers .p-name', m.el).length + 1;
+    $('#sj-papers', m.el).insertAdjacentHTML('beforeend', paperRow(`Paper ${n}`));
+  });
+  m.el.addEventListener('click', (e) => { const b = e.target.closest('[data-rm]'); if (b) b.closest('.kv-row').remove(); });
+}
+
+async function deleteSubject(id) {
+  const sub = ctx().subjectById[id];
+  if (!sub) return;
+  const enrolled = S.students.filter((s) => (s.EnrolledSubjects || {})[sub.Name] !== undefined);
+  const used = S.assignments.filter((a) => a.SubjectID === id).length + S.exams.filter((e) => e.SubjectID === id).length;
+  const ok = await confirmDialog(`Delete subject <b>${esc(sub.Name)}</b>?${enrolled.length ? ` It will also be removed from <b>${enrolled.length}</b> student enrolment(s).` : ''}${used ? ` ${used} teaching assignment(s)/exam(s) still reference it.` : ''}`, { danger: true, okLabel: 'Delete' });
+  if (!ok) return;
+  try {
+    const ops = [{ type: 'delete', col: COL.subjects, id: docId(id) }];
+    enrolled.forEach((s) => { const e = { ...s.EnrolledSubjects }; delete e[sub.Name]; ops.push({ type: 'merge', col: COL.students, id: docId(s.StudentID), data: { EnrolledSubjects: e } }); });
+    await runBatch(ops);
+    toast('Subject deleted.', 'success');
+  } catch (e) { /* reported */ }
+}
+
+/* ---------- Staff ---------- */
+
+function staffBuild() {
+  const root = $('#view-staff');
+  root.innerHTML = `
+    <div class="toolbar">
+      <input type="search" id="sf-q" class="cell-input grow" placeholder="Search name, code or ID" aria-label="Search staff">
+      <select id="sf-role" class="cell-input" aria-label="Role"></select>
+      <span class="muted" id="sf-summary"></span><span class="spacer"></span>
+      <button class="btn btn-primary admin-only" data-act="add">+ Add staff</button>
+    </div>
+    <p class="muted small">Subject and teaching assignments only offer the roles <b>${TEACHING_ROLES.join(', ')}</b>. Every staff member can be assigned as an exam invigilator.</p>
+    <datalist id="dl-roles"></datalist>
+    <div class="table-wrap" id="sf-table"></div>`;
+  $('#sf-q', root).addEventListener('input', debounce((e) => { UI.f.staff.q = e.target.value; staffRefresh(); }, 120));
+  $('#sf-role', root).addEventListener('change', (e) => { UI.f.staff.role = e.target.value; staffRefresh(); });
+  bindActions(root, {
+    add: () => { UI.editing.staff = '__new__'; staffRefresh(); },
+    edit: (t) => { UI.editing.staff = t.dataset.id; staffRefresh(); },
+    cancel: () => endEdit('staff'),
+    save: (t) => saveStaff(t.dataset.id),
+    del: (t) => deleteStaff(t.dataset.id),
+    teacher: (t) => openTeacherDetail(t.dataset.id)
+  });
+}
+
+function staffRefresh() {
+  const f = UI.f.staff;
+  const roles = uniq([...TEACHING_ROLES, ...S.staff.map((s) => s.Role)]).filter(Boolean);
+  fillSelect($('#sf-role'), roles, f.role, 'All roles');
+  $('#dl-roles').innerHTML = roles.map((r) => `<option value="${esc(r)}">`).join('');
+  if ($('#sf-q') !== document.activeElement) $('#sf-q').value = f.q;
+  const q = f.q.trim().toLowerCase();
+  const rows = S.staff.filter((s) => (!f.role || s.Role === f.role) && (!q || `${s.Name} ${s.TeacherCode} ${s.TeacherID}`.toLowerCase().includes(q)));
+  $('#sf-summary').textContent = `${rows.length} of ${S.staff.length}`;
+  const W = workload();
+  $('#sf-table').innerHTML = gridHtml({
+    rows, key: (r) => r.TeacherCode, editingId: UI.editing.staff,
+    blank: () => ({ Name: '', TeacherID: '', Role: 'TEACHER', TeacherCode: '' }),
+    empty: 'No staff match.',
+    cols: [
+      { h: 'TeacherCode', cell: (r) => `<b>${esc(r.TeacherCode)}</b>`, edit: (r, n) => n ? inputHtml({ f: 'TeacherCode', ph: 'e.g. Muaz', w: 'w-sm' }) : `<b>${esc(r.TeacherCode)}</b>` },
+      { h: 'Name', cell: (r) => esc(r.Name), edit: (r) => inputHtml({ f: 'Name', value: r.Name, w: 'w-name' }) },
+      { h: 'TeacherID', cell: (r) => esc(r.TeacherID), edit: (r) => inputHtml({ f: 'TeacherID', value: r.TeacherID, w: 'w-sm' }) },
+      { h: 'Role', cell: (r) => esc(r.Role), edit: (r) => inputHtml({ f: 'Role', value: r.Role, list: 'dl-roles' }) },
+      { h: 'Assignable to subjects', cell: (r) => isTeachingRole(r.Role) ? badge('Yes', 'ok') : badge('Invigilator only', 'info') },
+      { h: 'Students', cls: 'num', cell: (r) => (W[r.TeacherCode] ? W[r.TeacherCode].students.size : 0) },
+      { h: 'Units', cls: 'num', cell: (r) => (W[r.TeacherCode] ? W[r.TeacherCode].units.size : 0) }
+    ],
+    actions: (r) => `<button class="btn btn-sm" data-act="teacher" data-id="${esc(r.TeacherCode)}">Schedule</button>
+      <span class="admin-only"><button class="btn btn-sm" data-act="edit" data-id="${esc(r.TeacherCode)}">Edit</button>
+      <button class="btn btn-sm btn-danger-ghost" data-act="del" data-id="${esc(r.TeacherCode)}">Delete</button></span>`
+  });
+}
+
+async function saveStaff(id) {
+  const v = rowValues(rowOf($('#sf-table'), id));
+  const isNew = id === '__new__';
+  const code = isNew ? v.TeacherCode : id;
+  if (!code || !v.Name) { toast('TeacherCode and Name are required.', 'error'); return; }
+  if (isNew && ctx().staffByCode[code]) { toast(`TeacherCode ${code} already exists.`, 'error'); return; }
+  try {
+    await saveDoc('staff', code, { Name: v.Name, TeacherID: v.TeacherID || '', Role: (v.Role || '').toUpperCase(), TeacherCode: code });
+    endEdit('staff');
+    toast('Staff member saved.', 'success');
+  } catch (e) { /* reported */ }
+}
+
+async function deleteStaff(code) {
+  const c = ctx();
+  const refs = [
+    S.assignments.filter((a) => a.TeacherCode === code).length ? `${S.assignments.filter((a) => a.TeacherCode === code).length} teaching assignment(s)` : '',
+    S.subjects.filter((s) => Object.values(s.Groups || {}).includes(code)).length ? 'subject group mappings' : '',
+    S.exams.filter((e) => (e.InvigilatorTeacherCodes || []).includes(code)).length ? 'exam invigilation duties' : '',
+    S.classes.filter((x) => x.HomeroomTeacherCode === code).length ? 'homeroom assignments' : ''
+  ].filter(Boolean);
+  const ok = await confirmDialog(`Delete <b>${esc(code)}</b> (${esc((c.staffByCode[code] || {}).Name || '')})?${refs.length ? ` Still referenced by: ${refs.join(', ')}.` : ''}`, { danger: true, okLabel: 'Delete' });
+  if (ok) { try { await removeDoc('staff', code); toast('Staff member deleted.', 'success'); } catch (e) { /* reported */ } }
+}
+
+/* ---------- Teaching assignments ---------- */
+
+function assignmentProblems(a) {
+  const c = ctx();
+  const out = [];
+  if (!c.subjectById[a.SubjectID]) out.push('Unknown subject');
+  const t = c.staffByCode[a.TeacherCode];
+  if (!t) out.push('Unknown TeacherCode'); else if (!isTeachingRole(t.Role)) out.push(`${t.Role} is not a teaching role`);
+  if (a.Class) {
+    const cid = normalizeClassId(a.Class, Object.keys(c.classById));
+    if (!c.classById[cid]) out.push(`Unknown class ${a.Class}`);
+    else if (a.Grade && gradeOfClass(cid) !== Number(a.Grade)) out.push('Grade does not match class');
+  }
+  if (!a.Class && !a.Group) out.push('Needs a Class or a Group');
+  return out;
+}
+
+function assignmentStudentCount(a) {
+  const c = ctx();
+  const sub = c.subjectById[a.SubjectID];
+  if (!sub) return 0;
+  if (a.Group) return S.students.filter((s) => (!a.Grade || Number(s.Grade) === Number(a.Grade)) && (s.EnrolledSubjects || {})[sub.Name] === a.Group).length;
+  const cid = normalizeClassId(a.Class, Object.keys(c.classById));
+  return (c.studentsByClass[cid] || []).filter((s) => (s.EnrolledSubjects || {})[sub.Name] !== undefined).length;
+}
+
+function assignmentsBuild() {
+  const root = $('#view-assignments');
+  root.innerHTML = `
+    <div class="toolbar">
+      <input type="search" id="as-q" class="cell-input grow" placeholder="Search venue, notes, class" aria-label="Search assignments">
+      <select id="as-teacher" class="cell-input" aria-label="Teacher"></select>
+      <select id="as-subject" class="cell-input" aria-label="Subject"></select>
+      <select id="as-grade" class="cell-input" aria-label="Grade"></select>
+      <span class="muted" id="as-summary"></span><span class="spacer"></span>
+      <button class="btn btn-primary admin-only" data-act="add">+ Add assignment</button>
+    </div>
+    <p class="muted small">Use <b>Class</b> for whole-class subjects (e.g. Islamic Studies for 10G) and <b>Group</b> for streamed subjects (e.g. Arabic group 01). A group assignment for a specific grade overrides the subject's default group teacher for that grade only. Only teaching roles can be chosen.</p>
+    <datalist id="dl-venues"></datalist><datalist id="dl-groups"></datalist>
+    <div class="table-wrap" id="as-table"></div>`;
+  const f = UI.f.assignments;
+  $('#as-q', root).addEventListener('input', debounce((e) => { f.q = e.target.value; assignmentsRefresh(); }, 120));
+  [['#as-teacher', 'teacher'], ['#as-subject', 'subject'], ['#as-grade', 'grade']].forEach(([id, k]) => $(id, root).addEventListener('change', (e) => { f[k] = e.target.value; assignmentsRefresh(); }));
+  bindActions(root, {
+    add: () => { UI.editing.assignments = '__new__'; assignmentsRefresh(); },
+    edit: (t) => { UI.editing.assignments = t.dataset.id; assignmentsRefresh(); },
+    cancel: () => endEdit('assignments'),
+    save: (t) => saveAssignment(t.dataset.id),
+    del: (t) => deleteAssignment(t.dataset.id)
+  });
+}
+
+function assignmentsRefresh() {
+  const f = UI.f.assignments;
+  const c = ctx();
+  fillSelect($('#as-teacher'), uniq(S.assignments.map((a) => a.TeacherCode)).sort(natCompare), f.teacher, 'All teachers');
+  fillSelect($('#as-subject'), subjectOptions(), f.subject, 'All subjects');
+  fillSelect($('#as-grade'), GRADES.map(String), f.grade, 'All grades');
+  if ($('#as-q') !== document.activeElement) $('#as-q').value = f.q;
+  $('#dl-venues').innerHTML = S.venues.map((v) => `<option value="${esc(v.VenueID)}">${esc(v.Name)}</option>`).join('');
+  $('#dl-groups').innerHTML = uniq(S.subjects.flatMap((s) => Object.keys(s.Groups || {}))).map((g) => `<option value="${esc(g)}">`).join('');
+  const q = f.q.trim().toLowerCase();
+  const rows = S.assignments.filter((a) => (!f.teacher || a.TeacherCode === f.teacher) && (!f.subject || a.SubjectID === f.subject) && (!f.grade || String(a.Grade) === f.grade)
+    && (!q || `${a.Class} ${a.Group} ${a.Venue} ${a.Notes} ${a.TeacherCode}`.toLowerCase().includes(q)));
+  $('#as-summary').textContent = `${rows.length} of ${S.assignments.length}`;
+  const blank = () => ({ id: '__new__', TeacherCode: '', SubjectID: '', Grade: 10, Class: '', Group: '', Venue: '', Notes: '' });
+  $('#as-table').innerHTML = gridHtml({
+    rows, key: (r) => r.id, editingId: UI.editing.assignments, blank, empty: 'No teaching assignments match.',
+    rowClass: (r) => assignmentProblems(r).length ? 'row-warn' : '',
+    cols: [
+      {
+        h: 'Teacher', cell: (r) => `${teacherTag(r.TeacherCode)} <small class="muted">${esc(teacherName(r.TeacherCode))}</small>`,
+        edit: (r) => selectHtml({ f: 'TeacherCode', opts: teacherOptions(teachingStaff().concat(S.staff.filter((s) => s.TeacherCode === r.TeacherCode && !isTeachingRole(s.Role)))), value: r.TeacherCode, blank: '- choose teacher -' })
+      },
+      { h: 'Subject', cell: (r) => `<b>${esc(r.SubjectID)}</b> <small class="muted">${esc(subjectName(r.SubjectID))}</small>`, edit: (r) => selectHtml({ f: 'SubjectID', opts: subjectOptions(), value: r.SubjectID, blank: '- choose subject -' }) },
+      { h: 'Grade', cell: (r) => esc(r.Grade ?? ''), edit: (r) => selectHtml({ f: 'Grade', opts: GRADES.map(String), value: String(r.Grade ?? ''), blank: '-' }) },
+      { h: 'Class', cell: (r) => esc(r.Class), edit: (r) => selectHtml({ f: 'Class', opts: classOptions(), value: normalizeClassId(r.Class, Object.keys(c.classById)), blank: '- whole class? pick -' }) },
+      { h: 'Group', cell: (r) => esc(r.Group), edit: (r) => inputHtml({ f: 'Group', value: r.Group, list: 'dl-groups', w: 'w-sm', ph: '01, Q1' }) },
+      { h: 'Venue', cell: (r) => esc(r.Venue), edit: (r) => inputHtml({ f: 'Venue', value: r.Venue, list: 'dl-venues', w: 'w-sm' }) },
+      { h: 'Notes', cell: (r) => esc(r.Notes), edit: (r) => inputHtml({ f: 'Notes', value: r.Notes }) },
+      { h: 'Students', cls: 'num', cell: (r) => assignmentStudentCount(r) },
+      { h: 'Check', cell: (r) => assignmentProblems(r).map((p) => badge(p, 'warn')).join(' ') || badge('OK', 'ok') }
+    ],
+    actions: (r) => `<button class="btn btn-sm" data-act="edit" data-id="${esc(r.id)}">Edit</button>
+      <button class="btn btn-sm btn-danger-ghost" data-act="del" data-id="${esc(r.id)}">Delete</button>`
+  });
+}
+
+async function saveAssignment(id) {
+  const v = rowValues(rowOf($('#as-table'), id));
+  const isNew = id === '__new__';
+  const c = ctx();
+  const sub = c.subjectById[v.SubjectID];
+  if (!v.TeacherCode || !sub) { toast('Choose a teacher and a subject.', 'error'); return; }
+  const t = c.staffByCode[v.TeacherCode];
+  if (t && !isTeachingRole(t.Role)) { toast(`${v.TeacherCode} has role ${t.Role}, which cannot be assigned to subjects.`, 'error'); return; }
+  const cls = v.Class ? normalizeClassId(v.Class, Object.keys(c.classById)) : '';
+  const group = v.Group ? (/^\d+$/.test(v.Group) ? (sub.Name === 'Quran' ? 'Q' + Number(v.Group) : String(Number(v.Group)).padStart(2, '0')) : v.Group.toUpperCase()) : '';
+  if (!cls && !group) { toast('Enter a Class (whole-class subject) or a Group (grouped subject).', 'error'); return; }
+  const grade = v.Grade ? Number(v.Grade) : (gradeOfClass(cls) || null);
+  const data = { TeacherCode: v.TeacherCode, SubjectID: v.SubjectID, Grade: grade, Class: cls, Group: group, Venue: v.Venue || '', Notes: v.Notes || '' };
+  const newId = assignmentDocId(data);
+  try {
+    const ops = [{ type: 'set', col: COL.assignments, id: newId, data }];
+    if (!isNew && docId(id) !== newId) ops.push({ type: 'delete', col: COL.assignments, id: docId(id) });
+    await runBatch(ops);
+    endEdit('assignments');
+    toast('Assignment saved.', 'success');
+  } catch (e) { /* reported */ }
+}
+
+async function deleteAssignment(id) {
+  const a = S.assignments.find((x) => x.id === id);
+  if (!a) return;
+  const ok = await confirmDialog(`Delete assignment ${esc(a.TeacherCode)} - ${esc(a.SubjectID)} ${esc(a.Class || 'group ' + a.Group)}?`, { danger: true, okLabel: 'Delete' });
+  if (ok) { try { await removeDoc('assignments', id); toast('Assignment deleted.', 'success'); } catch (e) { /* reported */ } }
+}
+
+VIEWS.students = { build: studentsBuild, refresh: studentsRefresh };
+VIEWS.classes = { build: classesBuild, refresh: classesRefresh };
+VIEWS.subjects = { build: subjectsBuild, refresh: subjectsRefresh };
+VIEWS.staff = { build: staffBuild, refresh: staffRefresh };
+VIEWS.assignments = { build: assignmentsBuild, refresh: assignmentsRefresh };
+
+/* =====================================================================
+   9. Exams: venues, scheduler, invigilation, conflict checks
+   ===================================================================== */
+
+const sameList = (a, b) => {
+  const x = [...(a || [])].sort(), y = [...(b || [])].sort();
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+};
+
+function examOutOfSync(exam) {
+  if (exam.AutoMatch === false) return false;
+  return !sameList(exam.AssignedStudentIDs, matchStudentsForExam(exam, ctx()));
+}
+
+/** Re-match every auto-matched exam (or the supplied list) against live enrolments. */
+async function rematchExams(list = S.exams) {
+  requireAdmin();
+  const c = ctx();
+  const ops = [];
+  list.forEach((e) => {
+    if (e.AutoMatch === false) return;
+    const m = matchStudentsForExam(e, c);
+    if (!sameList(e.AssignedStudentIDs, m)) ops.push({ type: 'merge', col: COL.exams, id: docId(e.ExamID), data: { AssignedStudentIDs: m } });
+  });
+  if (!ops.length) { toast('All auto-matched exams are already up to date.', 'info'); return 0; }
+  await runBatch(ops);
+  toast(`Student lists re-matched for ${ops.length} exam(s).`, 'success');
+  return ops.length;
+}
+
+function examLabel(e) {
+  return `${subjectName(e.SubjectID)}${e.PaperName ? ' - ' + e.PaperName : ''}`;
+}
+
+function timeRange(e) { return `${esc(e.StartTime || '')}${e.EndTime ? ' - ' + esc(e.EndTime) : ''}`; }
+
+function newExamId(subjectId, paper, grade) {
+  const n = String(paper || '').match(/(\d+)/);
+  const base = `${subjectId}-${n ? 'P' + n[1] : slug(paper || 'P')}-G${grade || 'X'}`;
+  let id = base, i = 2;
+  while (ctx().examById[id]) id = `${base}-${i++}`;
+  return id;
+}
+
+/* ---------- view ---------- */
+
+function examsBuild() {
+  const root = $('#view-exams');
+  root.innerHTML = `
+    <details class="panel" id="ex-venues-panel">
+      <summary class="panel-head"><h2>Venues</h2><span class="panel-sub" id="vn-summary"></span></summary>
+      <div class="toolbar"><span class="spacer"></span><button class="btn btn-sm admin-only" data-act="vadd">+ Add venue</button></div>
+      <div class="table-wrap" id="vn-table"></div>
+    </details>
+    <div class="toolbar">
+      <input type="search" id="ex-q" class="cell-input grow" placeholder="Search subject, paper, venue, invigilator" aria-label="Search exams">
+      <select id="ex-grade" class="cell-input" aria-label="Grade"></select>
+      <select id="ex-subject" class="cell-input" aria-label="Subject"></select>
+      <select id="ex-date" class="cell-input" aria-label="Date"></select>
+      <select id="ex-venue" class="cell-input" aria-label="Venue"></select>
+      <span class="muted" id="ex-summary"></span>
+      <span class="spacer"></span>
+      <button class="btn admin-only" data-act="rematch">Re-match student lists</button>
+      <button class="btn btn-primary admin-only" data-act="add">+ Schedule exam</button>
+    </div>
+    <div id="ex-list"></div>`;
+  const f = UI.f.exams;
+  $('#ex-q', root).addEventListener('input', debounce((e) => { f.q = e.target.value; examsRefresh(); }, 120));
+  [['#ex-grade', 'grade'], ['#ex-subject', 'subject'], ['#ex-date', 'date'], ['#ex-venue', 'venue']].forEach(([id, k]) =>
+    $(id, root).addEventListener('change', (e) => { f[k] = e.target.value; examsRefresh(); }));
+  bindActions(root, {
+    vadd: () => { UI.editing.exams = '__new__'; $('#ex-venues-panel').open = true; examsRefresh(); },
+    vedit: (t) => { UI.editing.exams = t.dataset.id; examsRefresh(); },
+    cancel: () => endEdit('exams'),
+    save: (t) => saveVenue(t.dataset.id),
+    vdel: (t) => deleteVenue(t.dataset.id),
+    rematch: () => rematchExams().catch(() => {}),
+    add: () => openExamEditor(null),
+    edit: (t) => openExamEditor(t.dataset.id),
+    dup: (t) => openExamEditor(null, t.dataset.id),
+    del: (t) => deleteExam(t.dataset.id),
+    seats: (t) => openExamStudents(t.dataset.id)
+  });
+}
+
+function examsRefresh() {
+  const f = UI.f.exams;
+  const c = ctx();
+  const conf = conflicts().byExam;
+
+  /* venues */
+  $('#vn-summary').textContent = `${S.venues.length} venue(s)`;
+  const used = {};
+  S.exams.forEach((e) => { used[e.VenueID] = (used[e.VenueID] || 0) + 1; });
+  $('#vn-table').innerHTML = gridHtml({
+    rows: S.venues, key: (r) => r.VenueID, editingId: UI.editing.exams,
+    blank: () => ({ VenueID: '', Name: '', SeatingCapacity: null }),
+    empty: 'No venues yet. Add the halls and rooms used for exams.',
+    cols: [
+      { h: 'VenueID', cell: (r) => `<b>${esc(r.VenueID)}</b>`, edit: (r, n) => n ? inputHtml({ f: 'VenueID', ph: 'e.g. HALL', w: 'w-sm' }) : `<b>${esc(r.VenueID)}</b>` },
+      { h: 'Name', cell: (r) => esc(r.Name), edit: (r) => inputHtml({ f: 'Name', value: r.Name, w: 'w-name' }) },
+      { h: 'Seating capacity', cls: 'num', cell: (r) => esc(r.SeatingCapacity ?? ''), edit: (r) => inputHtml({ f: 'SeatingCapacity', type: 'number', value: r.SeatingCapacity ?? '', w: 'w-sm' }) },
+      { h: 'Exams', cls: 'num', cell: (r) => used[r.VenueID] || 0 }
+    ],
+    actions: (r) => `<button class="btn btn-sm" data-act="vedit" data-id="${esc(r.VenueID)}">Edit</button>
+      <button class="btn btn-sm btn-danger-ghost" data-act="vdel" data-id="${esc(r.VenueID)}">Delete</button>`
+  });
+
+  /* filters */
+  const dates = uniq(S.exams.map((e) => e.Date).filter(Boolean)).sort();
+  fillSelect($('#ex-grade'), GRADES.map(String), f.grade, 'All grades');
+  fillSelect($('#ex-subject'), subjectOptions(), f.subject, 'All subjects');
+  fillSelect($('#ex-date'), dates.map((d) => ({ value: d, label: fmtDate(d) })), f.date, 'All dates');
+  fillSelect($('#ex-venue'), venueOptions().map((o) => ({ value: o.value, label: o.label })), f.venue, 'All venues');
+  if ($('#ex-q') !== document.activeElement) $('#ex-q').value = f.q;
+
+  const q = f.q.trim().toLowerCase();
+  const rows = S.exams.filter((e) => (!f.grade || String(e.Grade) === f.grade) && (!f.subject || e.SubjectID === f.subject) && (!f.date || e.Date === f.date) && (!f.venue || e.VenueID === f.venue)
+    && (!q || `${examLabel(e)} ${e.SubjectID} ${e.VenueID} ${(c.venueById[e.VenueID] || {}).Name || ''} ${(e.InvigilatorTeacherCodes || []).join(' ')}`.toLowerCase().includes(q))).sort(compareExams);
+  const errs = conflicts().all.filter((x) => x.severity === 'error').length;
+  $('#ex-summary').innerHTML = `${rows.length} of ${S.exams.length} exam(s)${errs ? ` &middot; <span class="text-bad">${errs} conflict(s)</span>` : ''}`;
+
+  if (!rows.length) { $('#ex-list').innerHTML = `<div class="empty panel">${S.exams.length ? 'No exams match the filters.' : 'No exams scheduled yet. Admins can use "+ Schedule exam".'}</div>`; return; }
+
+  const byDate = {};
+  rows.forEach((e) => { (byDate[e.Date || ''] ||= []).push(e); });
+  $('#ex-list').innerHTML = Object.keys(byDate).sort().map((d) => `
+    <section class="panel">
+      <div class="panel-head"><h2>${d ? esc(fmtDate(d)) : 'No date set'}</h2><span class="panel-sub">${byDate[d].length} paper(s)</span></div>
+      <div class="table-wrap"><table class="data">
+        <thead><tr><th>Time</th><th>Subject / Paper</th><th>Grade</th><th>Venue</th><th>Enrolled / Capacity</th><th>Invigilators</th><th>Checks</th><th></th></tr></thead>
+        <tbody>${byDate[d].map((e) => examRow(e, c, conf[e.ExamID] || [])).join('')}</tbody>
+      </table></div>
+    </section>`).join('');
+}
+
+function examRow(e, c, issues) {
+  const v = c.venueById[e.VenueID];
+  const n = (e.AssignedStudentIDs || []).length;
+  const hard = issues.filter((i) => i.severity === 'error');
+  const soft = issues.filter((i) => i.severity === 'warn');
+  const info = issues.filter((i) => i.severity === 'info');
+  const checks = [
+    hard.length ? badge(`${hard.length} conflict${hard.length > 1 ? 's' : ''}`, 'bad') : '',
+    soft.length ? badge(`${soft.length} warning${soft.length > 1 ? 's' : ''}`, 'warn') : '',
+    info.length ? badge('note', 'info', info.map((i) => i.text).join(' ')) : '',
+    examOutOfSync(e) ? badge('list out of date', 'warn', 'Enrolments changed since students were matched. Admins can re-match.') : '',
+    !issues.length && !examOutOfSync(e) ? badge('OK', 'ok') : ''
+  ].filter(Boolean).join(' ');
+  const inv = (e.InvigilatorTeacherCodes || []).length
+    ? (e.InvigilatorTeacherCodes || []).map((k) => `<span class="chip" title="${esc(teacherName(k))}">${esc(k)}</span>`).join(' ')
+    : badge('none', 'warn');
+  const detail = [...hard, ...soft].map((i) => `<li class="${i.severity === 'error' ? 'text-bad' : 'text-warn'}">${esc(i.text)}</li>`).join('');
+  return `<tr class="${hard.length ? 'row-bad' : ''}">
+    <td class="nowrap">${timeRange(e)}</td>
+    <td><b>${esc(examLabel(e))}</b>${e.Notes ? `<div class="muted small">${esc(e.Notes)}</div>` : ''}${detail ? `<ul class="warn-list">${detail}</ul>` : ''}</td>
+    <td>${esc(e.Grade ?? '')}</td>
+    <td>${e.VenueID ? esc(v ? v.Name : e.VenueID) : '<span class="muted">-</span>'}</td>
+    <td>${v && Number(v.SeatingCapacity) ? bar(n, Number(v.SeatingCapacity)) : `${n} student(s)`}</td>
+    <td>${inv}</td>
+    <td>${checks}</td>
+    <td class="actions"><button class="btn btn-sm" data-act="seats" data-id="${esc(e.ExamID)}">Students</button>
+      <span class="admin-only"><button class="btn btn-sm" data-act="edit" data-id="${esc(e.ExamID)}">Edit</button>
+      <button class="btn btn-sm" data-act="dup" data-id="${esc(e.ExamID)}">Duplicate</button>
+      <button class="btn btn-sm btn-danger-ghost" data-act="del" data-id="${esc(e.ExamID)}">Delete</button></span></td>
+  </tr>`;
+}
+
+/* ---------- venue CRUD ---------- */
+
+async function saveVenue(id) {
+  const v = rowValues(rowOf($('#vn-table'), id));
+  const isNew = id === '__new__';
+  const vid = (isNew ? v.VenueID : id).trim();
+  if (!vid || !v.Name) { toast('VenueID and Name are required.', 'error'); return; }
+  if (isNew && ctx().venueById[vid]) { toast(`Venue ${vid} already exists.`, 'error'); return; }
+  try {
+    await saveDoc('venues', vid, { VenueID: vid, Name: v.Name, SeatingCapacity: Number(v.SeatingCapacity) || 0 });
+    endEdit('exams');
+    toast('Venue saved.', 'success');
+  } catch (e) { /* reported */ }
+}
+
+async function deleteVenue(id) {
+  const n = S.exams.filter((e) => e.VenueID === id).length;
+  const ok = await confirmDialog(`Delete venue <b>${esc(id)}</b>?${n ? ` ${n} exam(s) use it and will show a "venue not found" warning.` : ''}`, { danger: true, okLabel: 'Delete' });
+  if (ok) { try { await removeDoc('venues', id); toast('Venue deleted.', 'success'); } catch (e) { /* reported */ } }
+}
+
+/* ---------- exam CRUD ---------- */
+
+async function deleteExam(id) {
+  const e = ctx().examById[id];
+  if (!e) return;
+  const ok = await confirmDialog(`Delete exam <b>${esc(examLabel(e))}</b> (Grade ${esc(e.Grade)}, ${esc(fmtDate(e.Date))})?`, { danger: true, okLabel: 'Delete' });
+  if (ok) { try { await removeDoc('exams', id); toast('Exam deleted.', 'success'); } catch (er) { /* reported */ } }
+}
+
+function openExamEditor(id, duplicateOf = null) {
+  requireAdmin();
+  const c = ctx();
+  const src = id ? c.examById[id] : (duplicateOf ? c.examById[duplicateOf] : null);
+  const isNew = !id;
+  const ex = src ? JSON.parse(JSON.stringify(stripMeta(src))) : {
+    ExamID: '', SubjectID: '', PaperName: '', Grade: Number(UI.f.exams.grade) || 10, Date: '', StartTime: '08:30', EndTime: '10:00', VenueID: '',
+    InvigilatorTeacherCodes: [], AssignedStudentIDs: [], MatchClasses: [], MatchGroups: [], AutoMatch: true, Notes: ''
+  };
+  if (duplicateOf) { ex.ExamID = ''; ex.Date = ''; ex.AssignedStudentIDs = []; }
+  const selClasses = new Set(ex.MatchClasses || []);
+  const selGroups = new Set(ex.MatchGroups || []);
+  const invSel = new Set(ex.InvigilatorTeacherCodes || []);
+  let root = null;
+  let extraPapers = [];
+
+  const paperList = (sid) => uniq([...(((c.subjectById[sid] || {}).ExamPapers) || []), ...extraPapers, ex.PaperName].filter(Boolean));
+
+  const body = `
+    <div class="editor-grid">
+      <div class="form-grid">
+        <div><label class="lbl" for="ex-sub">Subject</label><select id="ex-sub" class="cell-input">${options(subjectOptions(), ex.SubjectID, { blank: '- choose subject -' })}</select></div>
+        <div><label class="lbl" for="ex-paper">Paper</label>
+          <div class="inline-controls"><select id="ex-paper" class="cell-input"></select><button type="button" class="btn btn-sm" id="ex-addpaper">+ Add Paper</button></div></div>
+        <div><label class="lbl" for="ex-grade2">Grade</label><select id="ex-grade2" class="cell-input">${options(GRADES.map(String), String(ex.Grade))}</select></div>
+        <div><label class="lbl" for="ex-date2">Date</label><input id="ex-date2" type="date" class="cell-input" value="${esc(ex.Date)}"></div>
+        <div><label class="lbl" for="ex-start">Start time</label><input id="ex-start" type="time" class="cell-input" value="${esc(ex.StartTime)}"></div>
+        <div><label class="lbl" for="ex-end">End time</label><input id="ex-end" type="time" class="cell-input" value="${esc(ex.EndTime)}"></div>
+        <div><label class="lbl" for="ex-venue2">Venue</label><select id="ex-venue2" class="cell-input">${options(venueOptions(), ex.VenueID, { blank: '- choose venue -' })}</select></div>
+        <div><label class="lbl" for="ex-id">ExamID</label><input id="ex-id" class="cell-input" value="${esc(ex.ExamID)}" ${isNew ? 'placeholder="auto"' : 'readonly'}></div>
+        <div class="full"><label class="lbl" for="ex-notes">Notes</label><input id="ex-notes" class="cell-input" value="${esc(ex.Notes || '')}"></div>
+        <div class="full">
+          <label class="check"><input type="checkbox" id="ex-auto" ${ex.AutoMatch !== false ? 'checked' : ''}> Auto-match students from current enrolments</label>
+          <div id="ex-match" class="note"></div>
+        </div>
+      </div>
+      <div>
+        <span class="lbl">Invigilators (any staff member)</span>
+        <input type="search" id="ex-invq" class="cell-input" placeholder="Filter staff" aria-label="Filter invigilators">
+        <div class="check-grid check-wrap" id="ex-inv"></div>
+        <div id="ex-live" class="live-panel"></div>
+      </div>
+    </div>`;
+
+  const m = openModal({
+    title: isNew ? (duplicateOf ? 'Duplicate exam' : 'Schedule exam') : `Edit exam ${ex.ExamID}`,
+    wide: true,
+    body,
+    footer: [
+      { label: 'Cancel' },
+      {
+        label: isNew ? 'Schedule exam' : 'Save exam', kind: 'primary',
+        onClick: async () => {
+          const d = readDraft();
+          if (!d.SubjectID || !d.PaperName || !d.Date || !d.StartTime || !d.EndTime) { toast('Subject, paper, date and start/end time are required.', 'error'); return false; }
+          if (toMin(d.EndTime) <= toMin(d.StartTime)) { toast('End time must be after start time.', 'error'); return false; }
+          const errs = conflictsForDraft(ctx(), d).filter((x) => x.severity === 'error');
+          if (errs.length) {
+            const go = await confirmDialog(`This exam has ${errs.length} conflict(s):<ul class="warn-list">${errs.map((x) => `<li>${esc(x.text)}</li>`).join('')}</ul>Save anyway?`, { okLabel: 'Save anyway', title: 'Scheduling conflicts' });
+            if (!go) return false;
+          }
+          if (d.ExamID === '__draft__') d.ExamID = newExamId(d.SubjectID, d.PaperName, d.Grade);
+          await saveDoc('exams', d.ExamID, d);
+          toast('Exam saved.', 'success');
+        }
+      }
+    ],
+    onOpen: (api) => { root = api.el; wire(); }
+  });
+
+  function readDraft() {
+    const sid = $('#ex-sub', root).value;
+    const d = {
+      ExamID: $('#ex-id', root).value.trim() || ex.ExamID || '',
+      SubjectID: sid,
+      PaperName: $('#ex-paper', root).value,
+      Grade: Number($('#ex-grade2', root).value),
+      Date: $('#ex-date2', root).value,
+      StartTime: $('#ex-start', root).value,
+      EndTime: $('#ex-end', root).value,
+      VenueID: $('#ex-venue2', root).value,
+      InvigilatorTeacherCodes: [...invSel].sort(natCompare),
+      MatchClasses: [...selClasses],
+      MatchGroups: [...selGroups],
+      AutoMatch: $('#ex-auto', root).checked,
+      Notes: $('#ex-notes', root).value.trim()
+    };
+    d.AssignedStudentIDs = d.AutoMatch ? matchStudentsForExam(d, ctx()) : (ex.AssignedStudentIDs || []);
+    if (!d.ExamID) d.ExamID = '__draft__';
+    return d;
+  }
+
+  function renderPapers() {
+    const sid = $('#ex-sub', root).value;
+    const cur = $('#ex-paper', root).value || ex.PaperName;
+    const list = paperList(sid);
+    $('#ex-paper', root).innerHTML = options(list, list.includes(cur) ? cur : (list[0] || ''), { blank: list.length ? null : '- add a paper -' });
+  }
+
+  function renderMatch() {
+    const sid = $('#ex-sub', root).value;
+    const sub = c.subjectById[sid];
+    const grade = Number($('#ex-grade2', root).value);
+    const classes = S.classes.filter((cl) => Number(cl.Grade) === grade).map((cl) => cl.ClassID);
+    const groups = sub ? uniq([...Object.keys(sub.Groups || {}), ...S.students.map((s) => (s.EnrolledSubjects || {})[sub.Name]).filter((g) => g !== undefined)]).sort(natCompare) : [];
+    [...selClasses].forEach((x) => { if (!classes.includes(x)) selClasses.delete(x); });
+    [...selGroups].forEach((x) => { if (!groups.includes(x)) selGroups.delete(x); });
+    $('#ex-match', root).innerHTML = `
+      <div class="small muted">Leave all boxes empty to seat every Grade ${grade} student enrolled in the subject.</div>
+      <div class="check-grid"><span class="lbl">Only classes:</span>${classes.map((x) => `<label class="check"><input type="checkbox" data-mc="${esc(x)}" ${selClasses.has(x) ? 'checked' : ''}> ${esc(x)}</label>`).join('') || '<span class="muted">no classes for this grade</span>'}</div>
+      <div class="check-grid"><span class="lbl">Only groups:</span>${groups.map((x) => `<label class="check"><input type="checkbox" data-mg="${esc(x)}" ${selGroups.has(x) ? 'checked' : ''}> ${esc(x)}${sub && sub.Groups && sub.Groups[x] ? ' (' + esc(sub.Groups[x]) + ')' : ''}</label>`).join('') || '<span class="muted">no groups</span>'}</div>`;
+    $('#ex-match', root).style.display = $('#ex-auto', root).checked ? '' : 'none';
+  }
+
+  function renderInv() {
+    const q = $('#ex-invq', root).value.trim().toLowerCase();
+    $('#ex-inv', root).innerHTML = S.staff.filter((s) => invSel.has(s.TeacherCode) || !q || `${s.Name} ${s.TeacherCode} ${s.Role}`.toLowerCase().includes(q))
+      .map((s) => `<label class="check"><input type="checkbox" data-inv="${esc(s.TeacherCode)}" ${invSel.has(s.TeacherCode) ? 'checked' : ''}> <b>${esc(s.TeacherCode)}</b> <small class="muted">${esc(s.Name)}</small></label>`).join('')
+      || '<span class="muted">No staff.</span>';
+  }
+
+  function live() {
+    const d = readDraft();
+    const v = c.venueById[d.VenueID];
+    const n = d.AssignedStudentIDs.length;
+    const issues = d.SubjectID && d.Date ? conflictsForDraft(ctx(), d) : [];
+    const staleNote = d.AutoMatch ? '' : '<div class="muted small">Manual student list in use - edit it with the Students button.</div>';
+    $('#ex-live', root).innerHTML = `
+      <span class="lbl">Live check</span>
+      <div>${n} student(s) ${d.AutoMatch ? 'matched' : 'on the manual list'}${v ? '' : ' - choose a venue to see capacity'}</div>
+      ${v && Number(v.SeatingCapacity) ? bar(n, Number(v.SeatingCapacity)) : ''}
+      ${staleNote}
+      ${issues.length ? `<ul class="warn-list">${issues.map((i) => `<li class="${i.severity === 'error' ? 'text-bad' : i.severity === 'warn' ? 'text-warn' : 'muted'}">${esc(i.text)}</li>`).join('')}</ul>` : '<div class="text-ok small">No conflicts detected.</div>'}`;
+  }
+
+  function wire() {
+    renderPapers(); renderMatch(); renderInv(); live();
+    $('#ex-sub', root).addEventListener('change', () => { renderPapers(); renderMatch(); live(); });
+    $('#ex-grade2', root).addEventListener('change', () => { renderMatch(); live(); });
+    $('#ex-auto', root).addEventListener('change', () => { renderMatch(); live(); });
+    ['#ex-paper', '#ex-date2', '#ex-start', '#ex-end', '#ex-venue2'].forEach((s) => $(s, root).addEventListener('input', live));
+    $('#ex-invq', root).addEventListener('input', renderInv);
+    $('#ex-addpaper', root).addEventListener('click', async () => {
+      const sid = $('#ex-sub', root).value;
+      const sub = c.subjectById[sid];
+      if (!sub) { toast('Choose a subject first.', 'error'); return; }
+      const list = paperList(sid);
+      let k = list.length + 1;
+      while (list.includes(`Paper ${k}`)) k++;
+      const name = `Paper ${k}`;
+      extraPapers.push(name);
+      try { await mergeDoc('subjects', sid, { ExamPapers: uniq([...(sub.ExamPapers || []), name]) }); } catch (e) { extraPapers.pop(); return; }
+      $('#ex-paper', root).innerHTML = options(paperList(sid), name);
+      live();
+      toast(`${name} added to ${sub.Name}.`, 'success');
+    });
+    root.addEventListener('change', (e) => {
+      const t = e.target;
+      if (t.dataset.inv !== undefined) { t.checked ? invSel.add(t.dataset.inv) : invSel.delete(t.dataset.inv); live(); }
+      if (t.dataset.mc !== undefined) { t.checked ? selClasses.add(t.dataset.mc) : selClasses.delete(t.dataset.mc); live(); }
+      if (t.dataset.mg !== undefined) { t.checked ? selGroups.add(t.dataset.mg) : selGroups.delete(t.dataset.mg); live(); }
+    });
+  }
+  return m;
+}
+
+/* ---------- seated student list ---------- */
+
+function openExamStudents(id) {
+  const c = ctx();
+  const e = c.examById[id];
+  if (!e) return;
+  let list = [...(e.AssignedStudentIDs || [])];
+  let manual = false;
+  const v = c.venueById[e.VenueID];
+  const title = `${examLabel(e)} - Grade ${e.Grade}`;
+  const sub = `${fmtDate(e.Date)} ${e.StartTime || ''}-${e.EndTime || ''}${v ? ' - ' + v.Name : ''}`;
+  let root = null;
+  const rows = () => list.map((sid) => c.studentById[sid]).filter(Boolean);
+  const draw = () => {
+    const sts = rows().sort((a, b) => natCompare(a.Class, b.Class) || natCompare(a.Name, b.Name));
+    const group = (s) => (s.EnrolledSubjects || {})[(c.subjectById[e.SubjectID] || {}).Name] ?? '';
+    $('#es-count', root).innerHTML = v && Number(v.SeatingCapacity) ? bar(list.length, Number(v.SeatingCapacity)) : `${list.length} student(s)`;
+    $('#es-body', root).innerHTML = sts.map((s, i) => `<tr><td class="num">${i + 1}</td><td>${esc(s.StudentID)}</td><td>${esc(s.Name)}</td><td>${esc(s.Class)}</td><td>${esc(group(s))}</td>
+      <td class="admin-only"><button class="btn btn-sm btn-danger-ghost" data-rm="${esc(s.StudentID)}">Remove</button></td></tr>`).join('') || '<tr><td colspan="6" class="empty">No students seated.</td></tr>';
+    $('#es-manual', root).hidden = !manual;
+    updateAdminVisibility();
+  };
+  const m = openModal({
+    title: `Students - ${title}`,
+    wide: true,
+    body: `
+      <p class="muted">${esc(sub)}</p>
+      <div id="es-count"></div>
+      <div class="alert alert-info admin-only" id="es-manual" hidden>Unsaved manual changes. Saving switches off auto-match for this exam; use Re-match to restore it.</div>
+      <div class="toolbar admin-only">
+        <input id="es-add" class="cell-input grow" list="dl-es" placeholder="Add a student by ID or name">
+        <datalist id="dl-es">${S.students.map((s) => `<option value="${esc(s.StudentID)}">${esc(s.Name)} (${esc(s.Class)})</option>`).join('')}</datalist>
+        <button class="btn btn-sm" id="es-addbtn">Add</button>
+        <button class="btn btn-sm" id="es-rematch">Re-match from enrolments</button>
+      </div>
+      <div class="table-wrap"><table class="data"><thead><tr><th class="num">#</th><th>StudentID</th><th>Name</th><th>Class</th><th>Group</th><th class="admin-only"></th></tr></thead><tbody id="es-body"></tbody></table></div>`,
+    footer: [
+      { label: 'Print list', onClick: () => { printHtml(studentListSheet(rows(), title, sub)); return false; } },
+      { label: 'CSV', onClick: () => { csvStudents(rows(), `exam-students-${slug(id)}`); return false; } },
+      { label: 'Close' },
+      { label: 'Save list', kind: 'primary', id: 'es-save', onClick: async () => {
+        if (!isAdmin()) { toast('Sign in as admin to edit.', 'error'); return false; }
+        if (!manual) return true;
+        await mergeDoc('exams', id, { AssignedStudentIDs: list, AutoMatch: false });
+        toast('Student list saved (auto-match off).', 'success');
+      } }
+    ],
+    onOpen: (api) => {
+      root = api.el;
+      draw();
+      $('#es-body', root).addEventListener('click', (ev) => {
+        const b = ev.target.closest('[data-rm]');
+        if (b) { list = list.filter((x) => x !== b.dataset.rm); manual = true; draw(); }
+      });
+      $('#es-addbtn', root).addEventListener('click', () => {
+        const val = $('#es-add', root).value.trim();
+        const s = c.studentById[val] || S.students.find((x) => x.Name.toLowerCase() === val.toLowerCase());
+        if (!s) { toast('Student not found.', 'error'); return; }
+        if (!list.includes(s.StudentID)) { list.push(s.StudentID); manual = true; }
+        $('#es-add', root).value = '';
+        draw();
+      });
+      $('#es-rematch', root).addEventListener('click', async () => {
+        list = matchStudentsForExam(e, c); manual = false;
+        try { await mergeDoc('exams', id, { AssignedStudentIDs: list, AutoMatch: true }); toast('List re-matched and saved.', 'success'); } catch (er) { /* reported */ }
+        draw();
+      });
+    }
+  });
+  return m;
+}
+
+VIEWS.exams = { build: examsBuild, refresh: examsRefresh };
+
+/* =====================================================================
+   10. Printable sheets and CSV exports
+   ===================================================================== */
+
+const SCHOOL = 'IISM';
+const printedOn = () => new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+const byClassName = (a, b) => natCompare(a.Class, b.Class) || natCompare(a.Name, b.Name);
+
+function sheetHead(title, subtitle) {
+  return `<header class="sheet-head"><div><div class="sheet-school">${SCHOOL}</div><h1>${esc(title)}</h1>${subtitle ? `<p>${esc(subtitle)}</p>` : ''}</div><div class="sheet-date">Printed ${esc(printedOn())}</div></header>`;
+}
+
+function simpleTable(headers, rows, { numbered = false, emptyText = 'Nothing to show.' } = {}) {
+  const head = (numbered ? '<th class="num">#</th>' : '') + headers.map((h) => `<th>${esc(h)}</th>`).join('');
+  const body = rows.map((r, i) => `<tr>${numbered ? `<td class="num">${i + 1}</td>` : ''}${r.map((v) => `<td>${v === null || v === undefined ? '' : v}</td>`).join('')}</tr>`).join('')
+    || `<tr><td colspan="${headers.length + (numbered ? 1 : 0)}" class="empty">${esc(emptyText)}</td></tr>`;
+  return `<table class="sheet-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+/* ---------- student lists ---------- */
+
+function studentListSheet(list, title, subtitle, opts = {}) {
+  const sts = [...list].sort(byClassName);
+  const extra = opts.extra;
+  const headers = ['StudentID', 'Name', 'Gender', 'Class', ...(extra ? [extra.header] : []), 'Signature'];
+  const rows = sts.map((s) => [esc(s.StudentID), esc(s.Name), esc(s.Gender), esc(s.Class), ...(extra ? [esc(extra.map[s.StudentID] || '')] : []), '']);
+  return `<section class="sheet">${sheetHead(title, subtitle)}<p class="sheet-meta">${sts.length} student(s)</p>${simpleTable(headers, rows, { numbered: true, emptyText: 'No students match.' })}</section>`;
+}
+
+function csvStudents(list, filename = 'students', extra = null) {
+  const c = ctx();
+  const headers = ['StudentID', 'Name', 'Gender', 'Class', 'Grade', 'Stream', 'IntensiveEnglish', ...(isAdmin() ? ['BirthDate'] : []), 'EnrolledSubjects', ...(extra ? [extra.header] : [])];
+  const rows = [...list].sort(byClassName).map((s) => [s.StudentID, s.Name, s.Gender, s.Class, s.Grade, (c.evals[s.StudentID] && c.evals[s.StudentID].req.stream) || s.Stream || '', s.IntensiveEnglish ? 'Yes' : '',
+    ...(isAdmin() ? [fmtBirth(s.BirthDate)] : []), enrolmentToString(s.EnrolledSubjects), ...(extra ? [extra.map[s.StudentID] || ''] : [])]);
+  download(`${filename}-${today()}.csv`, toCsv(headers, rows));
+}
+
+/* ---------- teacher sheet ---------- */
+
+function teacherUnits(code) {
+  const c = ctx();
+  const w = workload()[code];
+  if (!w) return [];
+  const venues = {};
+  S.assignments.filter((a) => a.TeacherCode === code && a.Venue).forEach((a) => {
+    const cls = normalizeClassId(a.Class, Object.keys(c.classById));
+    venues[a.Group ? `${a.SubjectID}|G${a.Grade}|${a.Group}` : `${a.SubjectID}|C${cls}`] = a.Venue;
+  });
+  return [...w.units.entries()].map(([key, u]) => ({ label: u.label, students: u.students.size, venue: venues[key] || '' })).sort((a, b) => natCompare(a.label, b.label));
+}
+
+function teacherSheetHtml(code) {
+  const c = ctx();
+  const st = c.staffByCode[code] || { Name: code, Role: '' };
+  const w = workload()[code];
+  const units = teacherUnits(code);
+  const duties = examsForInvigilator(c, code);
+  const teach = simpleTable(['Subject / group', 'Students', 'Venue'], units.map((u) => [esc(u.label), u.students, esc(u.venue)]), { emptyText: 'No teaching allocation recorded.' });
+  const inv = simpleTable(['Date', 'Time', 'Exam', 'Grade', 'Venue', 'Students'], duties.map((e) => [esc(fmtDate(e.Date)), `${esc(e.StartTime)} - ${esc(e.EndTime)}`, esc(examLabel(e)), esc(e.Grade),
+    esc((c.venueById[e.VenueID] || {}).Name || e.VenueID || ''), (e.AssignedStudentIDs || []).length]), { emptyText: 'No invigilation duties.' });
+  return `<section class="sheet">${sheetHead(`${st.Name} (${code})`, `${st.Role}${st.TeacherID ? ' - ' + st.TeacherID : ''}`)}
+    <p class="sheet-meta">${w ? w.students.size : 0} unique students &middot; ${units.length} subject/group units &middot; ${w ? w.classes.size : 0} classes</p>
+    <h2>Teaching allocation</h2>${teach}
+    <h2>Exam invigilation schedule</h2>${inv}</section>`;
+}
+
+function csvTeacher(code) {
+  const c = ctx();
+  const rows = [];
+  teacherUnits(code).forEach((u) => rows.push(['Teaching', u.label, '', u.students, u.venue, '', '']));
+  examsForInvigilator(c, code).forEach((e) => rows.push(['Invigilation', examLabel(e), e.Grade, (e.AssignedStudentIDs || []).length, (c.venueById[e.VenueID] || {}).Name || e.VenueID || '', e.Date, `${e.StartTime}-${e.EndTime}`]));
+  download(`teacher-${slug(code)}-${today()}.csv`, toCsv(['Type', 'Detail', 'Grade', 'Students', 'Venue', 'Date', 'Time'], rows));
+}
+
+/* ---------- student subject list + exam slip ---------- */
+
+function studentSubjectRows(sid) {
+  const c = ctx();
+  const st = c.studentById[sid];
+  if (!st) return [];
+  const ev = c.evals[sid];
+  const order = SUBJECT_ORDER();
+  return Object.keys(st.EnrolledSubjects || {}).sort((a, b) => (order[a] ?? 99) - (order[b] ?? 99)).map((n) => {
+    const g = st.EnrolledSubjects[n];
+    const sub = c.subjectByName[n];
+    return { name: n, id: sub ? sub.SubjectID : '', group: g, teachers: teachersFor(c, st, n, g), extra: ev.extras.includes(n) };
+  });
+}
+
+function studentInfoLine(st, ev) {
+  return [`ID ${st.StudentID}`, `Class ${st.Class}`, `Grade ${st.Grade}`, ev.req.stream || st.Stream || '', st.IntensiveEnglish ? 'Intensive English' : ''].filter(Boolean).join(' - ');
+}
+
+function studentSubjectSheetHtml(sid) {
+  const c = ctx();
+  const st = c.studentById[sid];
+  if (!st) return '';
+  const ev = c.evals[sid];
+  const rows = studentSubjectRows(sid).map((r) => [esc(r.id), esc(r.name) + (r.extra ? ' <span class="tag-extra">Extra</span>' : ''), esc(r.group), esc(r.teachers.map((t) => `${t}${teacherName(t) ? ' (' + teacherName(t) + ')' : ''}`).join(', '))]);
+  const missing = !ev.hasException && ev.missing.length ? `<p class="sheet-warn">Still to be chosen: ${esc(ev.missing.map(missingLabel).join('; '))}</p>` : '';
+  return `<section class="sheet">${sheetHead(`Subject list - ${st.Name}`, studentInfoLine(st, ev))}
+    <p class="sheet-meta">${ev.count} subject(s)${ev.extras.length ? `, including ${ev.extras.length} extra` : ''}</p>
+    ${simpleTable(['ID', 'Subject', 'Group', 'Teacher'], rows, { numbered: true, emptyText: 'No subjects enrolled.' })}${missing}</section>`;
+}
+
+function slipHtml(sid) {
+  const c = ctx();
+  const st = c.studentById[sid];
+  if (!st) return '';
+  const exams = examsForStudent(c, sid);
+  const shortDate = (iso) => { const d = new Date(iso + 'T00:00:00'); return Number.isNaN(d.getTime()) ? esc(iso) : esc(d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })); };
+  const rows = exams.map((e) => [shortDate(e.Date), `${esc(e.StartTime)}-${esc(e.EndTime)}`, esc(examLabel(e)), esc((c.venueById[e.VenueID] || {}).Name || e.VenueID || '')]);
+  return `<article class="slip">
+    <div class="slip-head"><span class="sheet-school">${SCHOOL}</span><span>Personal exam slip</span></div>
+    <h3>${esc(st.Name)}</h3><p class="slip-meta">${esc(studentInfoLine(st, c.evals[sid]))}</p>
+    ${simpleTable(['Date', 'Time', 'Paper', 'Venue'], rows, { emptyText: 'No exams scheduled yet.' })}
+  </article>`;
+}
+
+function slipPagesHtml(ids) {
+  const out = [];
+  for (let i = 0; i < ids.length; i += 4) out.push(`<section class="slip-page">${ids.slice(i, i + 4).map(slipHtml).join('')}</section>`);
+  return out.join('') || '<p>No students.</p>';
+}
+
+function csvStudentSheet(sid) {
+  const c = ctx();
+  const st = c.studentById[sid];
+  if (!st) return;
+  const rows = studentSubjectRows(sid).map((r) => ['Subject', r.name + (r.extra ? ' (Extra)' : ''), r.group, r.teachers.join('; '), '', '']);
+  examsForStudent(c, sid).forEach((e) => rows.push(['Exam', examLabel(e), '', '', e.Date, `${e.StartTime}-${e.EndTime} ${(c.venueById[e.VenueID] || {}).Name || e.VenueID || ''}`]));
+  download(`student-${slug(sid)}-${today()}.csv`, toCsv(['Type', 'Subject / exam', 'Group', 'Teacher', 'Date', 'Time / venue'], rows));
+}
+
+/* =====================================================================
+   11. Exports view
+   ===================================================================== */
+
+const EX = { list: { cls: '', grade: '', subject: '', group: '', venue: '', exam: '' }, teacher: '', student: '', batch: { kind: 'class', value: '' } };
+const PREVIEW_LIMIT = 300;
+
+function resolveStudent(val) {
+  const v = String(val || '').trim();
+  if (!v) return null;
+  const c = ctx();
+  return c.studentById[v] || c.studentById[v.toUpperCase()] || S.students.find((s) => s.Name.toLowerCase() === v.toLowerCase()) || null;
+}
+
+function exportList() {
+  const f = EX.list;
+  let list = filterStudents({ cls: f.cls, grade: f.grade, subject: f.subject, group: f.group, stream: '', status: '', q: '' });
+  let extra = null;
+  const bits = [];
+  if (f.cls) bits.push('Class ' + f.cls);
+  if (f.grade) bits.push('Grade ' + f.grade);
+  if (f.subject) bits.push(f.subject + (f.group ? ' group ' + f.group : ''));
+  if (f.venue || f.exam) {
+    const exams = S.exams.filter((e) => (!f.venue || e.VenueID === f.venue) && (!f.exam || e.ExamID === f.exam));
+    const map = {};
+    const short = (e) => { const n = String(e.PaperName || '').match(/(\d+)/); const d = new Date(e.Date + 'T00:00:00'); return `${e.SubjectID}${n ? ' P' + n[1] : ''} ${Number.isNaN(d.getTime()) ? e.Date : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${e.StartTime || ''}`.trim(); };
+    exams.forEach((e) => (e.AssignedStudentIDs || []).forEach((id) => { (map[id] ||= []).push(short(e)); }));
+    list = list.filter((s) => map[s.StudentID]);
+    extra = f.exam ? null : { header: 'Exams', map: Object.fromEntries(Object.entries(map).map(([k, v]) => [k, v.join('; ')])) };
+    if (f.venue) bits.push('Venue ' + ((ctx().venueById[f.venue] || {}).Name || f.venue));
+    if (f.exam) { const e = ctx().examById[f.exam]; if (e) bits.push(`${examLabel(e)} G${e.Grade}`); }
+  }
+  return { list, extra, title: 'Student list', subtitle: bits.join(' - ') || 'All students' };
+}
+
+function batchStudentIds() {
+  const c = ctx();
+  const { kind, value } = EX.batch;
+  if (!value) return [];
+  let ids = [];
+  if (kind === 'class') ids = (c.studentsByClass[value] || []).map((s) => s.StudentID);
+  if (kind === 'venue') ids = uniq(S.exams.filter((e) => e.VenueID === value).flatMap((e) => e.AssignedStudentIDs || []));
+  if (kind === 'exam') ids = (c.examById[value] || {}).AssignedStudentIDs || [];
+  return ids.map((id) => c.studentById[id]).filter(Boolean).sort(byClassName).map((s) => s.StudentID);
+}
+
+function exportsBuild() {
+  const root = $('#view-exports');
+  root.innerHTML = `
+    <section class="panel" id="xa">
+      <div class="panel-head"><h2>Student name lists</h2><span class="panel-sub">Filter by class, subject, group or exam venue</span></div>
+      <div class="form-grid">
+        <div><label class="lbl" for="xa-cls">Class</label><select id="xa-cls" class="cell-input"></select></div>
+        <div><label class="lbl" for="xa-grade">Grade</label><select id="xa-grade" class="cell-input"></select></div>
+        <div><label class="lbl" for="xa-subject">Subject</label><select id="xa-subject" class="cell-input"></select></div>
+        <div><label class="lbl" for="xa-group">Group</label><select id="xa-group" class="cell-input"></select></div>
+        <div><label class="lbl" for="xa-venue">Exam venue</label><select id="xa-venue" class="cell-input"></select></div>
+        <div><label class="lbl" for="xa-exam">Exam</label><select id="xa-exam" class="cell-input"></select></div>
+      </div>
+      <div class="btn-row"><button class="btn btn-primary" data-act="xa-print">Print / PDF</button><button class="btn" data-act="xa-csv">Download CSV</button><span class="muted" id="xa-info"></span></div>
+      <div class="preview" id="xa-prev"></div>
+    </section>
+
+    <section class="panel" id="xb">
+      <div class="panel-head"><h2>Teacher timetable and invigilation schedule</h2><span class="panel-sub">Teaching allocation and exam duties by TeacherCode</span></div>
+      <div class="form-grid"><div><label class="lbl" for="xb-teacher">Teacher</label><select id="xb-teacher" class="cell-input"></select></div></div>
+      <div class="btn-row"><button class="btn btn-primary" data-act="xb-print">Print / PDF</button><button class="btn" data-act="xb-csv">Download CSV</button><button class="btn" data-act="xb-all">Print all teachers</button></div>
+      <div class="preview" id="xb-prev"></div>
+    </section>
+
+    <section class="panel" id="xc">
+      <div class="panel-head"><h2>Student subject list and exam slip</h2><span class="panel-sub">By StudentID, or in batches of four slips per A4 page</span></div>
+      <div class="form-grid">
+        <div class="full"><label class="lbl" for="xc-student">Student (ID or name)</label><input id="xc-student" class="cell-input" list="dl-xc" placeholder="e.g. IS4418" autocomplete="off"><datalist id="dl-xc"></datalist></div>
+      </div>
+      <div class="btn-row"><button class="btn btn-primary" data-act="xc-slip">Print exam slip</button><button class="btn" data-act="xc-subjects">Print subject list</button><button class="btn" data-act="xc-csv">Download CSV</button></div>
+      <div class="preview" id="xc-prev"></div>
+      <h3>Batch printing</h3>
+      <div class="form-grid">
+        <div><label class="lbl" for="xc-kind">Scope</label><select id="xc-kind" class="cell-input"><option value="class">Class</option><option value="venue">Exam venue</option><option value="exam">Exam</option></select></div>
+        <div><label class="lbl" for="xc-value">Choose</label><select id="xc-value" class="cell-input"></select></div>
+      </div>
+      <div class="btn-row"><button class="btn" data-act="xc-bslips">Print exam slips (4 per page)</button><button class="btn" data-act="xc-bsubjects">Print subject lists</button><span class="muted" id="xc-binfo"></span></div>
+    </section>`;
+
+  const f = EX.list;
+  [['#xa-cls', 'cls'], ['#xa-grade', 'grade'], ['#xa-subject', 'subject'], ['#xa-group', 'group'], ['#xa-venue', 'venue'], ['#xa-exam', 'exam']].forEach(([id, k]) =>
+    $(id, root).addEventListener('change', (e) => { f[k] = e.target.value; if (k === 'subject') f.group = ''; exportsRefresh(); }));
+  $('#xb-teacher', root).addEventListener('change', (e) => { EX.teacher = e.target.value; exportsRefresh(); });
+  $('#xc-student', root).addEventListener('input', debounce((e) => { EX.student = e.target.value; exportsRefresh(); }, 150));
+  $('#xc-kind', root).addEventListener('change', (e) => { EX.batch.kind = e.target.value; EX.batch.value = ''; exportsRefresh(); });
+  $('#xc-value', root).addEventListener('change', (e) => { EX.batch.value = e.target.value; exportsRefresh(); });
+
+  bindActions(root, {
+    'xa-print': () => { const x = exportList(); printHtml(studentListSheet(x.list, x.title, x.subtitle, { extra: x.extra })); },
+    'xa-csv': () => { const x = exportList(); csvStudents(x.list, 'student-list', x.extra); },
+    'xb-print': () => { if (EX.teacher) printHtml(teacherSheetHtml(EX.teacher)); else toast('Choose a teacher first.', 'error'); },
+    'xb-csv': () => { if (EX.teacher) csvTeacher(EX.teacher); else toast('Choose a teacher first.', 'error'); },
+    'xb-all': () => {
+      const W = workload();
+      const codes = S.staff.map((s) => s.TeacherCode).filter((k) => (W[k] && W[k].units.size) || examsForInvigilator(ctx(), k).length);
+      if (!codes.length) { toast('No teaching or invigilation data yet.', 'info'); return; }
+      printHtml(codes.map(teacherSheetHtml).join(''));
+    },
+    'xc-slip': () => { const s = resolveStudent(EX.student); if (s) printHtml(slipPagesHtml([s.StudentID])); else toast('Enter a valid StudentID first.', 'error'); },
+    'xc-subjects': () => { const s = resolveStudent(EX.student); if (s) printHtml(studentSubjectSheetHtml(s.StudentID)); else toast('Enter a valid StudentID first.', 'error'); },
+    'xc-csv': () => { const s = resolveStudent(EX.student); if (s) csvStudentSheet(s.StudentID); else toast('Enter a valid StudentID first.', 'error'); },
+    'xc-bslips': () => { const ids = batchStudentIds(); if (ids.length) printHtml(slipPagesHtml(ids)); else toast('Choose a class, venue or exam with students.', 'error'); },
+    'xc-bsubjects': () => { const ids = batchStudentIds(); if (ids.length) printHtml(ids.map(studentSubjectSheetHtml).join('')); else toast('Choose a class, venue or exam with students.', 'error'); }
+  });
+}
+
+function exportsRefresh() {
+  const f = EX.list;
+  const c = ctx();
+  if (UI.exportsPreset) {
+    const p = UI.exportsPreset; UI.exportsPreset = null;
+    if (p.student) { EX.student = p.student; setTimeout(() => $('#xc') && $('#xc').scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); }
+  }
+  /* A */
+  fillSelect($('#xa-cls'), S.classes.map((x) => x.ClassID), f.cls, 'All classes');
+  fillSelect($('#xa-grade'), GRADES.map(String), f.grade, 'All grades');
+  fillSelect($('#xa-subject'), S.subjects.map((s) => s.Name), f.subject, 'All subjects');
+  fillSelect($('#xa-group'), f.subject ? groupCodesFor(f.subject) : [], f.group, f.subject ? 'All groups' : 'Choose a subject');
+  fillSelect($('#xa-venue'), S.venues.map((v) => ({ value: v.VenueID, label: v.Name })), f.venue, 'Any / none');
+  fillSelect($('#xa-exam'), [...S.exams].sort(compareExams).map((e) => ({ value: e.ExamID, label: `${examLabel(e)} - G${e.Grade} - ${e.Date}` })), f.exam, 'Any / none');
+  const x = exportList();
+  $('#xa-info').textContent = `${x.list.length} student(s) - ${x.subtitle}`;
+  $('#xa-prev').innerHTML = studentListSheet(x.list.slice(0, PREVIEW_LIMIT), x.title, x.subtitle, { extra: x.extra }) + (x.list.length > PREVIEW_LIMIT ? `<p class="muted small">Preview shows the first ${PREVIEW_LIMIT}; print and CSV include all ${x.list.length}.</p>` : '');
+
+  /* B */
+  fillSelect($('#xb-teacher'), S.staff.map((s) => ({ value: s.TeacherCode, label: `${s.TeacherCode} - ${s.Name}` })), EX.teacher, 'Choose a teacher');
+  $('#xb-prev').innerHTML = EX.teacher ? teacherSheetHtml(EX.teacher) : '<p class="muted">Choose a teacher to preview the sheet.</p>';
+
+  /* C */
+  const dl = $('#dl-xc');
+  if (dl.dataset.n !== String(S.students.length)) { dl.innerHTML = S.students.map((s) => `<option value="${esc(s.StudentID)}">${esc(s.Name)} (${esc(s.Class)})</option>`).join(''); dl.dataset.n = String(S.students.length); }
+  if ($('#xc-student') !== document.activeElement) $('#xc-student').value = EX.student;
+  const st = resolveStudent(EX.student);
+  $('#xc-prev').innerHTML = st ? `<div class="slip-preview">${slipHtml(st.StudentID)}</div>${studentSubjectSheetHtml(st.StudentID)}` : '<p class="muted">Enter a StudentID to preview the subject list and exam slip.</p>';
+  $('#xc-kind').value = EX.batch.kind;
+  const bopts = EX.batch.kind === 'class' ? S.classes.map((x2) => x2.ClassID)
+    : EX.batch.kind === 'venue' ? S.venues.map((v) => ({ value: v.VenueID, label: v.Name }))
+      : [...S.exams].sort(compareExams).map((e) => ({ value: e.ExamID, label: `${examLabel(e)} - G${e.Grade} - ${e.Date}` }));
+  fillSelect($('#xc-value'), bopts, EX.batch.value, '- choose -');
+  const n = batchStudentIds().length;
+  $('#xc-binfo').textContent = EX.batch.value ? `${n} student(s) in scope` : '';
+}
+
+VIEWS.exports = { build: exportsBuild, refresh: exportsRefresh };
+
+/* =====================================================================
+   12. Audit and cross-check
+   ===================================================================== */
+
+const AUDIT_MODES = [
+  ['all', 'All issues'], ['missing', 'Missing required subjects'], ['extra', 'Taking extra subjects'], ['exception', 'Manual exceptions'], ['nostream', 'No stream set']
+];
+const AUD = { A: { kind: 'subject', value: '' }, B: { kind: 'subject', value: '' } };
+const KIND_LABEL = { teacher: 'Teacher', subject: 'Subject', group: 'Subject + Group', class: 'Class', exam: 'Exam' };
+
+function auditRows() {
+  const f = UI.f.audit;
+  const c = ctx();
+  return S.students.filter((s) => (!f.cls || s.Class === f.cls) && (!f.grade || String(s.Grade) === f.grade)).filter((s) => {
+    const i = c.evals[s.StudentID].issues;
+    switch (f.mode) {
+      case 'missing': return i.missing;
+      case 'extra': return i.extra;
+      case 'exception': return i.exception;
+      case 'nostream': return i.noStream;
+      default: return i.missing || i.extra || i.exception || i.noStream || i.ieConflict;
+    }
+  }).sort(byClassName);
+}
+
+function auditDetail(s) {
+  const ev = ctx().evals[s.StudentID];
+  const parts = [];
+  if (ev.issues.noStream) parts.push('No stream set for this class');
+  if (ev.missing.length) parts.push(`${ev.hasException ? 'Waived' : 'Missing'}: ${ev.missing.map(missingLabel).join('; ')}`);
+  if (ev.extras.length) parts.push(`Extra: ${ev.extras.join(', ')}`);
+  if (ev.ieConflicts.length) parts.push(`IE conflict: ${ev.ieConflicts.join(', ')}`);
+  if (ev.hasException) parts.push('Approved exception');
+  if (ev.hasNotes) parts.push(`Note: ${s.SubjectOverrideNotes}`);
+  return parts;
+}
+
+function auditBuild() {
+  const root = $('#view-audit');
+  root.innerHTML = `
+    <section class="panel" id="au-health">
+      <div class="panel-head"><h2>Enrollment health report</h2><span class="panel-sub">Check every student against the curriculum rules</span></div>
+      <div class="btn-row" id="au-modes" role="group" aria-label="Report type"></div>
+      <div class="toolbar">
+        <select id="au-cls" class="cell-input" aria-label="Class"></select>
+        <select id="au-grade" class="cell-input" aria-label="Grade"></select>
+        <span class="muted" id="au-summary"></span><span class="spacer"></span>
+        <button class="btn" data-act="au-print">Print / PDF</button><button class="btn" data-act="au-csv">Download CSV</button>
+      </div>
+      <div class="table-wrap" id="au-table"></div>
+    </section>
+
+    <section class="panel" id="au-compare">
+      <div class="panel-head"><h2>Two-list comparison</h2><span class="panel-sub">See who is in both lists, and who is in only one</span></div>
+      <div class="compare-grid">
+        <div class="compare-pick"><h3>List A</h3><select id="cmp-A-kind" class="cell-input" aria-label="List A type"></select><select id="cmp-A-value" class="cell-input" aria-label="List A value"></select></div>
+        <div class="compare-pick"><h3>List B</h3><select id="cmp-B-kind" class="cell-input" aria-label="List B type"></select><select id="cmp-B-value" class="cell-input" aria-label="List B value"></select></div>
+      </div>
+      <div id="cmp-result"></div>
+    </section>`;
+  const f = UI.f.audit;
+  $('#au-cls', root).addEventListener('change', (e) => { f.cls = e.target.value; auditRefresh(); });
+  $('#au-grade', root).addEventListener('change', (e) => { f.grade = e.target.value; auditRefresh(); });
+  ['A', 'B'].forEach((k) => {
+    $(`#cmp-${k}-kind`, root).addEventListener('change', (e) => { AUD[k].kind = e.target.value; AUD[k].value = ''; auditRefresh(); });
+    $(`#cmp-${k}-value`, root).addEventListener('change', (e) => { AUD[k].value = e.target.value; auditRefresh(); });
+  });
+  bindActions(root, {
+    mode: (t) => { f.mode = t.dataset.mode; f.all = false; auditRefresh(); },
+    'au-all': () => { f.all = true; auditRefresh(); },
+    'au-print': () => {
+      const rows = auditRows();
+      const c = ctx();
+      printHtml(`<section class="sheet">${sheetHead('Enrollment health report', `${AUDIT_MODES.find((m) => m[0] === f.mode)[1]}${f.cls ? ' - Class ' + f.cls : ''}${f.grade ? ' - Grade ' + f.grade : ''}`)}
+        <p class="sheet-meta">${rows.length} student(s)</p>
+        ${simpleTable(['StudentID', 'Name', 'Class', 'Subjects', 'Details'], rows.map((s) => [esc(s.StudentID), esc(s.Name), esc(s.Class), c.evals[s.StudentID].count, esc(auditDetail(s).join(' | '))]), { numbered: true, emptyText: 'No students found.' })}</section>`);
+    },
+    'au-csv': () => {
+      const c = ctx();
+      download(`enrollment-health-${f.mode}-${today()}.csv`, toCsv(['StudentID', 'Name', 'Class', 'Grade', 'Stream', 'SubjectCount', 'Missing', 'Extra', 'ApprovedException', 'Notes'],
+        auditRows().map((s) => { const ev = c.evals[s.StudentID]; return [s.StudentID, s.Name, s.Class, s.Grade, ev.req.stream || s.Stream || '', ev.count, ev.missing.map(missingLabel).join('; '), ev.extras.join('; '), ev.hasException ? 'Yes' : '', s.SubjectOverrideNotes || '']; })));
+    },
+    open: (t) => openStudentEditor(t.dataset.id),
+    'cmp-csv': () => compareCsv(),
+    'cmp-print': () => comparePrint()
+  });
+}
+
+function compareOptions(kind) {
+  const c = ctx();
+  switch (kind) {
+    case 'teacher': return S.staff.filter((s) => isTeachingRole(s.Role) || workload()[s.TeacherCode]).map((s) => ({ value: s.TeacherCode, label: `${s.TeacherCode} - ${s.Name}` }));
+    case 'subject': return S.subjects.map((s) => ({ value: s.Name, label: s.Name }));
+    case 'group': return S.subjects.flatMap((s) => groupCodesFor(s.Name).map((g) => ({ value: `${s.Name}||${g}`, label: `${s.Name} - group ${g}${s.Groups && s.Groups[g] ? ' (' + s.Groups[g] + ')' : ''}` })));
+    case 'class': return S.classes.map((x) => ({ value: x.ClassID, label: x.ClassID }));
+    case 'exam': return [...S.exams].sort(compareExams).map((e) => ({ value: e.ExamID, label: `${examLabel(e)} - G${e.Grade} - ${e.Date}` }));
+    default: return [];
+  }
+}
+
+function listIds(def) {
+  if (!def.value) return null;
+  if (def.kind === 'exam') return new Set((ctx().examById[def.value] || {}).AssignedStudentIDs || []);
+  return new Set(studentsInList(ctx(), def));
+}
+
+function listLabel(def) {
+  const o = compareOptions(def.kind).find((x) => x.value === def.value);
+  return `${KIND_LABEL[def.kind]}: ${o ? o.label : def.value}`;
+}
+
+function compareSets() {
+  const a = listIds(AUD.A), b = listIds(AUD.B);
+  if (!a || !b) return null;
+  const c = ctx();
+  const sortIds = (ids) => ids.map((id) => c.studentById[id]).filter(Boolean).sort(byClassName);
+  return {
+    a: sortIds([...a]), b: sortIds([...b]),
+    both: sortIds([...a].filter((x) => b.has(x))),
+    onlyA: sortIds([...a].filter((x) => !b.has(x))),
+    onlyB: sortIds([...b].filter((x) => !a.has(x)))
+  };
+}
+
+function compareCsv() {
+  const r = compareSets();
+  if (!r) return;
+  const rows = [];
+  r.both.forEach((s) => rows.push(['In both', s.StudentID, s.Name, s.Class]));
+  r.onlyA.forEach((s) => rows.push(['List A only', s.StudentID, s.Name, s.Class]));
+  r.onlyB.forEach((s) => rows.push(['List B only', s.StudentID, s.Name, s.Class]));
+  download(`comparison-${today()}.csv`, toCsv(['Result', 'StudentID', 'Name', 'Class'], rows));
+}
+
+function comparePrint() {
+  const r = compareSets();
+  if (!r) return;
+  const sec = (title, list) => `<h2>${esc(title)} (${list.length})</h2>${simpleTable(['StudentID', 'Name', 'Class'], list.map((s) => [esc(s.StudentID), esc(s.Name), esc(s.Class)]), { numbered: true, emptyText: 'None.' })}`;
+  printHtml(`<section class="sheet">${sheetHead('Two-list comparison', `A = ${listLabel(AUD.A)}  |  B = ${listLabel(AUD.B)}`)}
+    <p class="sheet-meta">A: ${r.a.length} &middot; B: ${r.b.length} &middot; both: ${r.both.length} &middot; A only: ${r.onlyA.length} &middot; B only: ${r.onlyB.length}</p>
+    ${sec('In both lists', r.both)}${sec('List A only', r.onlyA)}${sec('List B only', r.onlyB)}</section>`);
+}
+
+function auditRefresh() {
+  const f = UI.f.audit;
+  const c = ctx();
+  /* health */
+  const counts = {};
+  AUDIT_MODES.forEach(([m]) => { const keep = f.mode; f.mode = m; counts[m] = auditRows().length; f.mode = keep; });
+  $('#au-modes').innerHTML = AUDIT_MODES.map(([m, label]) => `<button class="btn ${f.mode === m ? 'btn-primary' : ''}" data-act="mode" data-mode="${m}" aria-pressed="${f.mode === m}">${esc(label)} <span class="badge">${counts[m]}</span></button>`).join('');
+  fillSelect($('#au-cls'), S.classes.map((x) => x.ClassID), f.cls, 'All classes');
+  fillSelect($('#au-grade'), GRADES.map(String), f.grade, 'All grades');
+  const rows = auditRows();
+  $('#au-summary').textContent = `${rows.length} student(s)`;
+  $('#au-table').innerHTML = `<table class="data"><thead><tr><th>Student</th><th>Class</th><th>Stream</th><th class="num">Subjects</th><th>Details</th><th class="admin-only"></th></tr></thead><tbody>
+    ${(f.all ? rows : rows.slice(0, 200)).map((s) => {
+      const ev = c.evals[s.StudentID];
+      const chips = [
+        ev.issues.noStream ? badge('No stream', 'warn') : '',
+        ev.missing.length ? badge(ev.hasException ? `${ev.missing.length} waived` : `Missing ${ev.missing.length}`, ev.hasException ? 'exc' : 'bad') : '',
+        ev.extras.length ? badge(`+${ev.extras.length} Extra`, 'extra') : '',
+        ev.hasException ? badge('Exception', 'exc') : '',
+        ev.ieConflicts.length ? badge('IE conflict', 'warn') : ''
+      ].join(' ');
+      return `<tr><td><b>${esc(s.Name)}</b> <small class="muted">${esc(s.StudentID)}</small></td><td>${esc(s.Class)}</td><td>${esc(ev.req.stream || s.Stream || '')}</td><td class="num">${ev.count}${ev.req.standard ? ' / ' + ev.req.standard : ''}</td>
+        <td>${chips}<div class="muted small">${esc(auditDetail(s).join(' | '))}</div></td>
+        <td class="actions admin-only"><button class="btn btn-sm" data-act="open" data-id="${esc(s.StudentID)}">Open</button></td></tr>`;
+    }).join('') || '<tr><td colspan="6" class="empty">No students in this report. Everything checks out.</td></tr>'}</tbody></table>
+    ${rows.length > 200 && !f.all ? `<div class="btn-row"><span class="muted">Showing the first 200 of ${rows.length}. Print and CSV include all.</span><button class="btn btn-sm" data-act="au-all">Show all</button></div>` : ''}`;
+
+  /* compare */
+  ['A', 'B'].forEach((k) => {
+    fillSelect($(`#cmp-${k}-kind`), Object.entries(KIND_LABEL).map(([v, l]) => ({ value: v, label: l })), AUD[k].kind, null);
+    fillSelect($(`#cmp-${k}-value`), compareOptions(AUD[k].kind), AUD[k].value, '- choose -');
+  });
+  const r = compareSets();
+  if (!r) { $('#cmp-result').innerHTML = '<p class="muted">Choose a value in both lists to compare.</p>'; return; }
+  const listBox = (title, list, cls) => `<details class="cmp-box ${cls}" ${list.length && list.length <= 60 ? 'open' : ''}><summary><b>${list.length}</b> ${esc(title)}</summary>
+    <table class="mini-table"><tbody>${list.map((s) => `<tr><td>${esc(s.StudentID)}</td><td>${esc(s.Name)}</td><td>${esc(s.Class)}</td></tr>`).join('') || '<tr><td class="muted">None</td></tr>'}</tbody></table></details>`;
+  $('#cmp-result').innerHTML = `
+    <div class="cards">
+      <div class="card"><div class="card-n">${r.a.length}</div><div class="card-l">List A total</div></div>
+      <div class="card"><div class="card-n">${r.b.length}</div><div class="card-l">List B total</div></div>
+      <div class="card"><div class="card-n">${r.both.length}</div><div class="card-l">In both</div></div>
+      <div class="card"><div class="card-n">${r.onlyA.length}</div><div class="card-l">A only</div></div>
+      <div class="card"><div class="card-n">${r.onlyB.length}</div><div class="card-l">B only</div></div>
+    </div>
+    <p class="muted small">A = ${esc(listLabel(AUD.A))}<br>B = ${esc(listLabel(AUD.B))}</p>
+    <div class="btn-row"><button class="btn" data-act="cmp-print">Print / PDF</button><button class="btn" data-act="cmp-csv">Download CSV</button></div>
+    <div class="compare-lists">${listBox('students in both lists', r.both, 'cmp-both')}${listBox('students in List A only', r.onlyA, 'cmp-a')}${listBox('students in List B only', r.onlyB, 'cmp-b')}</div>`;
+}
+
+VIEWS.audit = { build: auditBuild, refresh: auditRefresh };
+
+/* =====================================================================
+   13. Bootstrap
+   ===================================================================== */
+
+async function loadDemoData() {
+  try {
+    const { SAMPLE, buildSampleExams } = await import('./sample-data.js');
+    const ops = [];
+    const add = (key, list, idOf) => list.forEach((d) => { const data = { ...d }; delete data.id; ops.push({ type: 'set', col: COL[key], id: docId(idOf(d)), data }); });
+    add('staff', SAMPLE.staff, (d) => d.TeacherCode);
+    add('classes', SAMPLE.classes, (d) => d.ClassID);
+    add('subjects', SAMPLE.subjects, (d) => d.SubjectID);
+    add('students', SAMPLE.students, (d) => d.StudentID);
+    add('assignments', SAMPLE.teaching_assignments, (d) => d.id);
+    add('venues', SAMPLE.venues, (d) => d.VenueID);
+    add('exams', buildSampleExams(), (d) => d.ExamID);
+    await store.batch(ops);
+  } catch (e) {
+    console.error(e);
+    toast('Could not load sample-data.js for the demo.', 'error');
+  }
+}
+
+function init() {
+  $$('.tab').forEach((t) => t.addEventListener('click', () => showTab(t.dataset.tab)));
+  window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (VIEWS[h] && h !== UI.tab) showTab(h); });
+  const banner = $('#demo-banner');
+  if (!IS_CONFIGURED) {
+    banner.hidden = false;
+    banner.innerHTML = '<b>Demo mode.</b> firebase-config.js still holds the placeholder values, so data lives in this browser tab only and is lost on reload. Click "Admin sign in" to try the editing tools. Add your Firebase config to connect the real database.';
+  }
+  initAuth();
+  startSync();
+  renderAuth();
+  const first = location.hash.slice(1);
+  showTab(VIEWS[first] ? first : 'dashboard');
+  if (!IS_CONFIGURED) loadDemoData();
+}
+
+init();
