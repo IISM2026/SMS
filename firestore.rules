@@ -1,0 +1,138 @@
+rules_version = '2';
+
+/* =====================================================================
+   firestore.rules  -  IISM Academic Manager
+
+   READ  : public (anyone with the site link can view / search lists and timetables)
+   WRITE : only the verified Google account below (add, edit, delete, bulk, import, seed)
+
+   ===== EDIT THE ONE LINE MARKED  <<< ADMIN EMAIL >>> BELOW ============
+   Use the same lower-case Gmail address as ADMIN_EMAIL in firebase-config.js.
+   Then deploy:   firebase deploy --only firestore:rules
+   (or paste this file into Firebase console -> Firestore -> Rules -> Publish)
+
+   PRIVACY NOTE: collections `students` contain names and birth dates and are
+   publicly readable by design. To make students private, change
+   `allow get, list: if true;` inside `match /students/{id}` to
+   `allow get, list: if isAdmin();`
+   ===================================================================== */
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /* ---------------------------- helpers ---------------------------- */
+
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'your-admin-email@gmail.com';   // <<< ADMIN EMAIL >>>
+    }
+
+    function str(v, max)      { return v is string && v.size() <= max; }
+    function num(v)           { return v is number; }
+    function numOrNull(v)     { return v is number || v == null; }
+    function strList(v, max)  { return v is list && v.size() <= max; }
+    function d()              { return request.resource.data; }
+
+    /* ------------------------------ staff ---------------------------- */
+    match /staff/{id} {
+      allow get, list: if true;
+      allow create, update: if isAdmin()
+        && str(d().Name, 200)
+        && str(d().TeacherID, 40)
+        && str(d().Role, 60)
+        && str(d().TeacherCode, 60) && d().TeacherCode.size() > 0;
+      allow delete: if isAdmin();
+    }
+
+    /* ----------------------------- students -------------------------- */
+    match /students/{id} {
+      allow get, list: if true;
+      allow create, update: if isAdmin()
+        && str(d().StudentID, 40) && d().StudentID.size() > 0
+        && str(d().Name, 200)
+        && d().Gender in ['M', 'F', '']
+        && str(d().Class, 12)
+        && numOrNull(d().Grade)
+        && str(d().Stream, 40)
+        && d().get('IntensiveEnglish', false) is bool
+        && str(d().get('BirthDate', ''), 10)
+        && d().EnrolledSubjects is map
+        && d().EnrolledSubjects.size() <= 40
+        && str(d().get('SubjectOverrideNotes', ''), 1000)
+        && d().get('ApprovedException', false) is bool;
+      allow delete: if isAdmin();
+    }
+
+    /* ------------------------------ classes -------------------------- */
+    match /classes/{id} {
+      allow get, list: if true;
+      allow create, update: if isAdmin()
+        && str(d().ClassID, 12) && d().ClassID.size() > 0
+        && numOrNull(d().Grade)
+        && d().Stream in ['', 'Lower', 'Science', 'Humanities/Ghazali']
+        && str(d().get('Section', ''), 12)
+        && str(d().get('HomeroomTeacherCode', ''), 60)
+        && numOrNull(d().get('Capacity', null));
+      allow delete: if isAdmin();
+    }
+
+    /* ----------------------------- subjects -------------------------- */
+    match /subjects/{id} {
+      allow get, list: if true;
+      allow create, update: if isAdmin()
+        && str(d().SubjectID, 20) && d().SubjectID.size() > 0
+        && str(d().Name, 100) && d().Name.size() > 0
+        && d().Groups is map
+        && d().Groups.size() <= 60
+        && strList(d().ExamPapers, 30);
+      allow delete: if isAdmin();
+    }
+
+    /* ------------------------ teaching_assignments ------------------- */
+    match /teaching_assignments/{id} {
+      allow get, list: if true;
+      allow create, update: if isAdmin()
+        && str(d().TeacherCode, 60) && d().TeacherCode.size() > 0
+        && str(d().SubjectID, 20) && d().SubjectID.size() > 0
+        && numOrNull(d().get('Grade', null))
+        && str(d().get('Class', ''), 12)
+        && str(d().get('Group', ''), 12)
+        && str(d().get('Venue', ''), 60)
+        && str(d().get('Notes', ''), 1000);
+      allow delete: if isAdmin();
+    }
+
+    /* ------------------------------ venues --------------------------- */
+    match /venues/{id} {
+      allow get, list: if true;
+      allow create, update: if isAdmin()
+        && str(d().VenueID, 40) && d().VenueID.size() > 0
+        && str(d().Name, 120)
+        && num(d().SeatingCapacity) && d().SeatingCapacity >= 0 && d().SeatingCapacity <= 100000;
+      allow delete: if isAdmin();
+    }
+
+    /* -------------------------- exam_timetable ----------------------- */
+    match /exam_timetable/{id} {
+      allow get, list: if true;
+      allow create, update: if isAdmin()
+        && str(d().ExamID, 80) && d().ExamID.size() > 0
+        && str(d().SubjectID, 20)
+        && str(d().PaperName, 80)
+        && numOrNull(d().Grade)
+        && str(d().Date, 10)
+        && str(d().StartTime, 5)
+        && str(d().EndTime, 5)
+        && str(d().VenueID, 40)
+        && strList(d().InvigilatorTeacherCodes, 60)
+        && strList(d().AssignedStudentIDs, 1500);
+      allow delete: if isAdmin();
+    }
+
+    /* ------------------- everything else is closed ------------------- */
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
