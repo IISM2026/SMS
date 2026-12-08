@@ -13,9 +13,19 @@ export const TEACHING_ROLES = ['TEACHER', 'TEACHER AL', 'COORDINATOR', 'HEAD OF 
 export const STREAM = {
   LOWER: 'Lower',
   SCIENCE: 'Science',
-  HUMANITIES: 'Humanities/Ghazali'
+  HUMANITIES: 'Humanities'
 };
 export const UPPER_STREAMS = [STREAM.SCIENCE, STREAM.HUMANITIES];
+
+/** Maps any stored or typed stream label (including the older 'Humanities/Ghazali') to the current name. */
+export function normStream(v) {
+  const t = String(v || '').trim();
+  if (!t) return '';
+  if (/humanit|ghazali/i.test(t)) return STREAM.HUMANITIES;
+  if (/scien/i.test(t)) return STREAM.SCIENCE;
+  if (/lower/i.test(t)) return STREAM.LOWER;
+  return t;
+}
 
 /** The 27 subjects of the school sheet, with their SubjectIDs. */
 export const DEFAULT_SUBJECTS = [
@@ -185,7 +195,7 @@ export function requirementsFor(grade, stream, ie = false) {
 export function effectiveStream(student, classDoc) {
   const g = Number(student.Grade ?? gradeOfClass(student.Class));
   if (g >= 7 && g <= 9) return STREAM.LOWER;
-  return student.Stream || (classDoc && classDoc.Stream) || '';
+  return normStream(student.Stream || (classDoc && classDoc.Stream) || '');
 }
 
 /**

@@ -2,10 +2,17 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>IISM Academic Manager</title>
   <meta name="description" content="Students, subjects, teaching assignments and exam timetable for IISM.">
-  <link rel="icon" href="data:,">
+  <meta name="theme-color" content="#0b3d3a">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="IISM">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -22,6 +29,7 @@
     <div class="topbar-right">
       <span class="pill" id="conn-pill" title="Connection status">Connecting&hellip;</span>
       <span class="user-chip" id="user-chip" hidden></span>
+      <button class="btn" id="btn-install" type="button" hidden>Install app</button>
       <button class="btn btn-primary" id="btn-signin" type="button">Admin sign in</button>
       <button class="btn" id="btn-signout" type="button" hidden>Sign out</button>
     </div>

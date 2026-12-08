@@ -1,0 +1,23 @@
+{
+  "name": "IISM Academic Manager",
+  "short_name": "IISM",
+  "description": "Students, teachers, subjects and exam timetable for IISM.",
+  "id": "./",
+  "start_url": "./index.html#students",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b3d3a",
+  "theme_color": "#0b3d3a",
+  "categories": ["education", "productivity"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Students", "short_name": "Students", "url": "./index.html#students" },
+    { "name": "Teachers", "short_name": "Teachers", "url": "./index.html#teachers" },
+    { "name": "Exams", "short_name": "Exams", "url": "./index.html#exams" }
+  ]
+}
