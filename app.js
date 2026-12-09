@@ -2040,10 +2040,11 @@ function classesRefresh() {
   $('#cl-summary').textContent = `${S.classes.length} classes, ${S.students.length} students`;
   $('#cl-table').innerHTML = gridHtml({
     rows: S.classes, key: (r) => r.ClassID, editingId: UI.editing.classes,
-    blank: () => ({ ClassID: '', Grade: null, Section: '', Stream: '', HomeroomTeacherCode: '', Capacity: null }),
+    blank: () => ({ ClassID: '', ClassName: '', Grade: null, Section: '', Stream: '', HomeroomTeacherCode: '', Capacity: null }),
     empty: 'No classes yet. Use Seed Sample Data or Import.',
     cols: [
       { h: 'Class', cell: (r) => `<b>${esc(r.ClassID)}</b>`, edit: (r, n) => n ? inputHtml({ f: 'ClassID', ph: 'e.g. 10G', w: 'w-sm' }) : `<b>${esc(r.ClassID)}</b>` },
+      { h: 'Class name', cell: (r) => (r.ClassName ? esc(r.ClassName) : '<span class="muted">-</span>'), edit: (r) => inputHtml({ f: 'ClassName', value: r.ClassName || '', ph: 'e.g. Ibnu Nafis', w: 'w-name' }) },
       { h: 'Grade', cell: (r) => esc(r.Grade) },
       { h: 'Section', cell: (r) => esc(r.Section || sectionOfClass(r.ClassID)) },
       {
@@ -2084,7 +2085,7 @@ async function saveClass(id) {
   if (isNew && c.classById[cid]) { toast(`Class ${cid} already exists.`, 'error'); return; }
   const prev = c.classById[cid];
   const stream = grade <= 9 ? STREAM.LOWER : (v.Stream || '');
-  const data = { ClassID: cid, Grade: grade, Section: sectionOfClass(cid), Stream: stream, HomeroomTeacherCode: v.HomeroomTeacherCode || '', Capacity: v.Capacity === null ? null : Number(v.Capacity) };
+  const data = { ClassID: cid, ClassName: String(v.ClassName || '').trim().slice(0, 60), Grade: grade, Section: sectionOfClass(cid), Stream: stream, HomeroomTeacherCode: v.HomeroomTeacherCode || '', Capacity: v.Capacity === null ? null : Number(v.Capacity) };
   try {
     const ops = [{ type: 'set', col: COL.classes, id: docId(cid), data }];
     let moved = 0;
