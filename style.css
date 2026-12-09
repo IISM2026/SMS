@@ -523,3 +523,102 @@ table.data tr.row-class td:first-child { box-shadow: inset 3px 0 0 var(--teal-10
   .tt-corner, .tt-day { width: 56px; }
   .tt-day-f { display: none; }
 }
+
+/* =====================================================================
+   Amendment 9: home gallery, student gallery and cards, properties,
+   teacher tools, settings, theme colour, slot colours
+   ===================================================================== */
+
+.tab[hidden], .view[hidden] { display: none !important; }
+.topbar-right .btn-sm { padding: 5px 10px; font-size: .78rem; opacity: .9; }
+.topbar-right #btn-theme { padding: 5px 10px; }
+
+/* home */
+.home-hero { margin-bottom: 14px; }
+.home-hero h2 { font-size: 1.5rem; color: var(--teal-900); }
+.home-h { margin: 22px 0 10px; color: var(--teal-900); font-size: 1.05rem; }
+.tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+.tile-grid-sm { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+.tile { all: unset; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px; padding: 16px 16px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); cursor: pointer; border-top: 4px solid var(--teal-600); transition: transform .12s, box-shadow .12s; }
+.tile:hover { transform: translateY(-2px); box-shadow: 0 6px 18px rgba(0, 0, 0, .12); }
+.tile:focus-visible { outline: 3px solid var(--gold-500); outline-offset: 2px; }
+.tile .ico { width: 30px; height: 30px; color: var(--teal-700); margin-bottom: 4px; }
+.tile-title { font-size: 1.1rem; font-weight: 700; color: var(--teal-900); }
+.tile-n { font-weight: 650; color: var(--teal-700); }
+.tile-d { font-size: .82rem; color: var(--ink-2); }
+.tile-admin { border-top-color: var(--gold-500); }
+.tile-login { border-top-color: var(--gold-500); background: var(--gold-100); }
+.tile-grade { border-top-color: var(--gold-500); }
+
+/* student gallery */
+.gal-head h2 { color: var(--teal-900); }
+.gal-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; margin-top: 12px; }
+.gal-tile { background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); border-top: 4px solid var(--teal-600); overflow: hidden; display: flex; flex-direction: column; }
+.gal-main { all: unset; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 16px 16px 10px; cursor: pointer; }
+.gal-main:hover { background: var(--teal-50); }
+.gal-main:focus-visible { outline: 3px solid var(--gold-500); outline-offset: -3px; }
+.gal-g { font-size: 1.3rem; font-weight: 750; color: var(--teal-900); }
+.gal-n { font-weight: 650; color: var(--teal-700); }
+.gal-classes { padding: 4px 12px 14px; display: flex; flex-wrap: wrap; gap: 4px; }
+.gal-all { border-top-color: var(--gold-500); justify-content: center; }
+.chip-btn { border: 0; cursor: pointer; font: inherit; font-size: .78rem; font-weight: 600; }
+.chip-btn:hover { background: var(--teal-600); color: #fff; }
+.chip-btn:hover small { color: #fff; }
+.gal-sec { margin: 18px 0 8px; color: var(--teal-900); font-size: 1rem; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+.card-grid-wide { grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); }
+.stu-card { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 9px 11px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; cursor: pointer; min-width: 0; }
+.stu-card:hover { border-color: var(--teal-600); background: var(--teal-50); }
+.stu-card:focus-visible { outline: 3px solid var(--gold-500); outline-offset: 1px; }
+.sc-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.sc-main b { line-height: 1.2; overflow-wrap: anywhere; }
+.sc-main small { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar { flex: none; width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: .85rem; color: #fff; background: var(--teal-700); }
+.av-f { background: #a8457a; }
+.av-m { background: var(--teal-700); }
+.av-t { background: var(--gold-500); color: #1d1500; font-size: .75rem; }
+.badge.house { background: var(--gold-100); color: #5b4100; }
+.seg-btns { display: inline-flex; gap: 0; }
+.seg-btns .btn { border-radius: 0; margin-left: -1px; }
+.seg-btns .btn:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.seg-btns .btn:last-child { border-radius: 0 6px 6px 0; }
+
+/* student box extras, properties editor */
+.kv-list { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 8px 0; font-size: .9rem; }
+.kv-list dt { color: var(--ink-2); font-weight: 600; }
+.kv-list dd { margin: 0; }
+.prop-row { display: grid; grid-template-columns: 1fr 2fr auto; gap: 8px; margin-bottom: 6px; align-items: center; }
+.es-inv { margin-top: 10px; }
+.inv-list { margin: 4px 0 0; padding-left: 18px; }
+
+/* settings */
+.set-list { display: grid; gap: 8px; }
+.set-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+ul.plain { margin: 6px 0 0; padding-left: 18px; }
+ul.plain li { margin-bottom: 4px; }
+
+/* colour pickers */
+.swatch-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 12px; }
+.swatch { width: 34px; height: 34px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px var(--line); cursor: pointer; padding: 0; }
+.swatch.on { box-shadow: 0 0 0 3px var(--gold-500); }
+.swatch-none { background: #fff; font-size: .6rem; color: var(--ink-2); }
+.color-input { width: 44px; height: 36px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+.tt-color-box { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
+.tt-cell.tt-colored .tt-v, .tt-cell.tt-colored .tt-c, .tt-cell.tt-colored .tt-s, .tt-cell.tt-colored .tt-own { color: inherit; }
+.tt-cell.tt-colored .tt-slot:hover { filter: brightness(.95); background: inherit; }
+#print-root .tt-cell.tt-colored { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
+/* printed exports: invigilator block below a name list */
+.sheet-inv { margin-top: 14px; page-break-inside: avoid; break-inside: avoid; }
+.sheet-inv h2 { margin: 0 0 4px; }
+
+@media (max-width: 720px) {
+  .tile-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .tile-grid-sm { grid-template-columns: 1fr 1fr; }
+  .tile { padding: 12px; }
+  .tile-d { display: none; }
+  .gal-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .card-grid, .card-grid-wide { grid-template-columns: 1fr; }
+  .prop-row { grid-template-columns: 1fr 1fr auto; }
+  .topbar-right { flex-wrap: wrap; }
+}

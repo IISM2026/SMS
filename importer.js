@@ -30,6 +30,7 @@ const ALIASES = {
   enrolledsubjects: 'EnrolledSubjects', enrolments: 'EnrolledSubjects', enrollments: 'EnrolledSubjects', subjects: 'EnrolledSubjects',
   subjectoverridenotes: 'SubjectOverrideNotes', notes: 'Notes', note: 'Notes',
   approvedexception: 'ApprovedException', exception: 'ApprovedException',
+  sporthouse: 'SportHouse', house: 'SportHouse', sportshouse: 'SportHouse', club: 'Club', clubs: 'Club', nationality: 'Nationality', citizenship: 'Nationality',
   trsname: 'HomeroomName', homeroomteacher: 'HomeroomName', homeroom: 'HomeroomName', classteacher: 'HomeroomName', teacher: 'HomeroomName',
   homeroomteachercode: 'HomeroomTeacherCode',
   capacity: 'Capacity', seatingcapacity: 'SeatingCapacity',
@@ -324,6 +325,7 @@ export function buildImportPlan(parsed, existing, options = {}) {
     if (r.IntensiveEnglish !== undefined && r.IntensiveEnglish !== null && r.IntensiveEnglish !== '') patch.IntensiveEnglish = asBool(r.IntensiveEnglish);
     if (r.ApprovedException !== undefined && r.ApprovedException !== null && r.ApprovedException !== '') patch.ApprovedException = asBool(r.ApprovedException);
     if (r.SubjectOverrideNotes !== undefined && r.SubjectOverrideNotes !== null) patch.SubjectOverrideNotes = str(r.SubjectOverrideNotes);
+    ['SportHouse', 'Club', 'Nationality'].forEach((k) => { if (str(r[k])) patch[k] = str(r[k]); });
     if (str(r.Stream) && /science|humanit|ghazali/i.test(str(r.Stream))) {
       patch.Stream = /science/i.test(str(r.Stream)) ? STREAM.SCIENCE : STREAM.HUMANITIES;
     }

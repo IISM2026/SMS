@@ -14,6 +14,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="style.css">
+  <script src="theme.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -23,46 +24,37 @@
       <span class="brand-mark" aria-hidden="true">IISM</span>
       <div>
         <h1>Academic Manager</h1>
-        <p class="brand-sub">Students &middot; Subjects &middot; Teaching &middot; Exams</p>
+        <p class="brand-sub">Students &middot; Teachers &middot; Timetables &middot; Exams</p>
       </div>
     </div>
     <div class="topbar-right">
       <span class="pill" id="conn-pill" title="Connection status">Connecting&hellip;</span>
       <span class="user-chip" id="user-chip" hidden></span>
       <button class="btn" id="btn-install" type="button" hidden>Install app</button>
-      <button class="btn btn-primary" id="btn-signin" type="button">Admin sign in</button>
+      <button class="btn" id="btn-theme" type="button" title="Choose your favourite colour">Colour</button>
+      <button class="btn btn-primary" id="btn-teacher" type="button">Teacher sign in</button>
+      <button class="btn btn-sm" id="btn-signin" type="button" title="Sign in with the admin Google account">Admin</button>
       <button class="btn" id="btn-signout" type="button" hidden>Sign out</button>
     </div>
   </header>
 
   <div class="banner banner-warn" id="demo-banner" hidden></div>
 
-  <nav class="tabs" id="tabs" role="tablist" aria-label="Sections">
-    <button role="tab" class="tab admin-only" data-tab="dashboard">Dashboard</button>
-    <button role="tab" class="tab" data-tab="students" aria-selected="true">Students</button>
-    <button role="tab" class="tab" data-tab="teachers">Teachers</button>
-    <button role="tab" class="tab admin-only" data-tab="classes">Classes</button>
-    <button role="tab" class="tab admin-only" data-tab="subjects">Subjects</button>
-    <button role="tab" class="tab admin-only" data-tab="staff">Staff</button>
-    <button role="tab" class="tab admin-only" data-tab="assignments">Teaching</button>
-    <button role="tab" class="tab admin-only" data-tab="timetable">Timetable</button>
-    <button role="tab" class="tab" data-tab="exams">Exams</button>
-    <button role="tab" class="tab admin-only" data-tab="exports">Exports</button>
-    <button role="tab" class="tab admin-only" data-tab="audit">Audit</button>
-  </nav>
+  <nav class="tabs" id="tabs" role="tablist" aria-label="Sections"></nav>
 
   <main id="main" class="main" tabindex="-1">
+    <section class="view" id="view-home" data-view="home"></section>
     <section class="view" id="view-dashboard" data-view="dashboard" hidden></section>
-    <section class="view" id="view-students" data-view="students"></section>
+    <section class="view" id="view-students" data-view="students" hidden></section>
     <section class="view" id="view-teachers" data-view="teachers" hidden></section>
+    <section class="view" id="view-mysubjects" data-view="mysubjects" hidden></section>
     <section class="view" id="view-classes" data-view="classes" hidden></section>
     <section class="view" id="view-subjects" data-view="subjects" hidden></section>
-    <section class="view" id="view-staff" data-view="staff" hidden></section>
-    <section class="view" id="view-assignments" data-view="assignments" hidden></section>
     <section class="view" id="view-timetable" data-view="timetable" hidden></section>
     <section class="view" id="view-exams" data-view="exams" hidden></section>
     <section class="view" id="view-exports" data-view="exports" hidden></section>
     <section class="view" id="view-audit" data-view="audit" hidden></section>
+    <section class="view" id="view-settings" data-view="settings" hidden></section>
   </main>
 
   <div id="modal-root"></div>
