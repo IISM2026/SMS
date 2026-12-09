@@ -27,7 +27,7 @@ export function normStream(v) {
   return t;
 }
 
-/** The 27 subjects of the school sheet, with their SubjectIDs. */
+/** The 27 subjects of the school sheet plus Physical Education (a whole-grade timetable subject), with their SubjectIDs. */
 export const DEFAULT_SUBJECTS = [
   ['QUR', 'Quran'],
   ['IQR', "Iqra'"],
@@ -55,8 +55,13 @@ export const DEFAULT_SUBJECTS = [
   ['BUS', 'Business Studies'],
   ['ACC', 'Accounting'],
   ['AMA', 'Add Math'],
-  ['ART', 'Art']
+  ['ART', 'Art'],
+  ['PE', 'Physical Education']
 ];
+
+/** Group code used by a "whole grade" assignment (for example PE: every class of the grade together). */
+export const WHOLE_GRADE_GROUP = 'ALL';
+export const WHOLE_GRADE_SUBJECTS = ['Physical Education'];
 
 export const IE_SUBJECTS = ['IE - Grammar', 'IE - Listening', 'IE - Reading'];
 export const IE_REMOVED = ['History', 'Arabic Foreign Language', 'Islamic History', 'English First Language', 'English Second Language'];
@@ -754,7 +759,7 @@ export function entryFromAssignment(a, classIds) {
 
 /** Short text for a timetable entry, e.g. "10G ISL" or "Gr 9 MAT grp 01". */
 export function entryLabel(e) {
-  const who = e.Class ? e.Class : `Gr ${e.Grade || '?'}${e.Group ? ' grp ' + e.Group : ''}`;
+  const who = e.Class ? e.Class : e.Group === WHOLE_GRADE_GROUP ? `Gr ${e.Grade || '?'} (all)` : `Gr ${e.Grade || '?'}${e.Group ? ' grp ' + e.Group : ''}`;
   return `${e.SubjectID} - ${who}`;
 }
 

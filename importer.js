@@ -235,7 +235,7 @@ export function buildImportPlan(parsed, existing, options = {}) {
   for (const r of parsed.subjects) if (str(r.Name)) subjectNames.push({ name: str(r.Name), id: str(r.SubjectID), row: r });
   for (const m of parsed.matrices) for (const n of m.subjectColumns) if (!subjectNames.find((x) => x.name === n)) subjectNames.push({ name: n, id: '' });
   if (!existing.subjects.length && !subjectNames.length && (parsed.students.length || parsed.matrices.length)) {
-    // nothing to anchor subjects on - fall back to the school's standard 27
+    // nothing to anchor subjects on - fall back to the school's standard subject list
     DEFAULT_SUBJECTS.forEach(([id, n]) => subjectNames.push({ name: n, id }));
   }
   for (const { name, id, row } of subjectNames) {
@@ -244,6 +244,7 @@ export function buildImportPlan(parsed, existing, options = {}) {
       const sid = id && !takenIds.has(id) ? id : makeSubjectId(name, takenIds);
       takenIds.add(sid);
       s = { SubjectID: sid, Name: name, Groups: {}, ExamPapers: ['Paper 1'] };
+      if (name === 'Physical Education') { s.WholeGrade = true; s.OfferedGrades = [7, 8, 9, 10, 11]; }
     }
     if (row && row.Groups) s.Groups = { ...s.Groups, ...parseGroupsString(row.Groups) };
     if (row && row.ExamPapers) s.ExamPapers = splitList(row.ExamPapers);

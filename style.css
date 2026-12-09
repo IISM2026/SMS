@@ -485,35 +485,34 @@ table.data tr.row-class td:first-child { box-shadow: inset 3px 0 0 var(--teal-10
 .tt-warn { grid-column: 1 / -1; }
 .tt-warn:empty { display: none; }
 
-/* printed timetable: A4 landscape, in the layout of the school's own sheets */
-@page tt { size: A4 landscape; margin: 8mm; }
-.tt-sheet { page: tt; }
-.tt-sheet-head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #000; padding-bottom: 4px; margin-bottom: 6px; gap: 12px; }
-.tt-sheet-school { font-size: 15pt; font-weight: 800; letter-spacing: .01em; max-width: 60%; line-height: 1.15; }
-.tt-sheet-name { font-size: 22pt; font-weight: 800; text-align: right; line-height: 1.05; }
-.tt-sheet-name small { display: block; font-size: 10pt; font-weight: 500; }
-.tt-sheet-foot { display: flex; justify-content: space-between; font-size: 8.5pt; margin-top: 4px; color: #222; }
-#print-root .tt-sheet .tt-grid { min-width: 0; width: 100%; }
-#print-root .tt-sheet .tt-grid th, #print-root .tt-sheet .tt-grid td { border: 1px solid #000; }
-#print-root .tt-sheet .tt-grid thead th { background: #fff; padding: 3px 1px; }
-#print-root .tt-sheet .tt-cell { height: 21mm; padding: 2px; }
-#print-root .tt-sheet .tt-filled { background: #fff; display: table-cell; }
-#print-root .tt-sheet .tt-filled .tt-v, #print-root .tt-sheet .tt-filled .tt-c, #print-root .tt-sheet .tt-filled .tt-s { display: block; }
-#print-root .tt-sheet .tt-v { font-size: 6.5pt; color: #111; }
-#print-root .tt-sheet .tt-c { font-size: 8.5pt; margin: 3px 0; }
-#print-root .tt-sheet .tt-s { font-size: 6.5pt; color: #111; }
-#print-root .tt-sheet .tt-pn { font-size: 14pt; }
-#print-root .tt-sheet .tt-pt { font-size: 7.5pt; color: #000; }
-#print-root .tt-sheet .tt-pd { display: none; }
-#print-root .tt-sheet .tt-day-s { font-size: 14pt; font-weight: 500; }
-#print-root .tt-sheet .tt-day-f { display: none; }
-#print-root .tt-sheet .tt-sum { font-size: 16pt; background: #fff; }
-#print-root .tt-sheet .tt-break { background: #ececec; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-#print-root .tt-sheet .tt-none { background: #fff; }
-#print-root .tt-sheet .tt-brk { font-size: 6.5pt; }
-#print-root .tt-sheet .tt-own { font-size: 6pt; color: #000; }
-#print-root .tt-sheet .tt-day, #print-root .tt-sheet .tt-grid thead th, #print-root .tt-sheet .tt-sumh { background: #fff; }
+/* printed timetable: A4 landscape, laid out like the school's own sheets.
+   Fixed column widths and fixed row heights keep every border in line whatever a slot holds. */
+.ttp-head { display: grid; grid-template-columns: 58mm 1fr 58mm; align-items: center; column-gap: 4mm; margin-bottom: 2mm; }
+.ttp-logo { display: flex; flex-direction: column; align-items: flex-start; gap: 1mm; }
+.ttp-logo img { height: 17mm; width: auto; max-width: 30mm; object-fit: contain; display: block; }
+.ttp-logo small { font-size: 5.8pt; line-height: 1.15; font-weight: 600; color: #000; }
+.ttp-title { text-align: center; font-size: 15pt; font-weight: 800; line-height: 1.12; letter-spacing: .01em; color: #000; }
+.ttp-right { text-align: right; align-self: end; }
+.ttp-teacher { font-size: 16pt; font-weight: 800; line-height: 1; color: #000; }
+table.ttp { width: 100%; table-layout: fixed; border-collapse: collapse; border: .35mm solid #000; background: #fff; }
+.ttp col { width: auto; }
+.ttp col.ttp-c0 { width: 15mm; }
+.ttp col.ttp-c1 { width: 17mm; }
+.ttp th, .ttp td { border: .35mm solid #000; padding: 0; text-align: center; vertical-align: middle; background: #fff; overflow: hidden; }
+.ttp thead th { height: 13mm; font-weight: 400; }
+.ttp-pn { display: block; font-size: 15pt; line-height: 1.05; }
+.ttp-pt { display: block; font-size: 7.5pt; line-height: 1.1; white-space: nowrap; }
+.ttp-sumh { font-size: 8.5pt; line-height: 1.1; }
+.ttp-day { font-size: 15pt; font-weight: 400; }
+.ttp-sum { font-size: 17pt; }
+.ttp tbody th, .ttp tbody td { height: 27mm; }
+.ttp-in { box-sizing: border-box; height: 27mm; max-height: 27mm; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; align-items: center; padding: 1mm .8mm; }
+.ttp-v, .ttp-s, .ttp-own { font-size: 6.2pt; line-height: 1.15; color: #000; overflow-wrap: anywhere; }
+.ttp-c { font-family: "Courier New", Courier, monospace; font-weight: 700; font-size: 8.4pt; line-height: 1.12; color: #000; overflow-wrap: anywhere; }
+.ttp-in:empty { display: block; }
+.ttp-foot { display: flex; justify-content: space-between; font-size: 8pt; margin-top: 1.5mm; color: #000; }
 #print-root .tt-sheet { font-size: 9pt; }
+.ttp, .ttp td, .ttp th { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 
 @media screen and (max-width: 720px) {
   .tt-cell { height: 76px; }
@@ -621,4 +620,122 @@ ul.plain li { margin-bottom: 4px; }
   .card-grid, .card-grid-wide { grid-template-columns: 1fr; }
   .prop-row { grid-template-columns: 1fr 1fr auto; }
   .topbar-right { flex-wrap: wrap; }
+}
+
+/* ---------- logo card (Settings) ---------- */
+.logo-card { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+.logo-prev { width: 120px; height: 120px; border: 1px dashed var(--line); border-radius: var(--radius); display: flex; align-items: center; justify-content: center; background: #fff; }
+.logo-prev img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.logo-fields { flex: 1 1 280px; display: grid; gap: 6px; }
+.sj-classes { display: grid; gap: 4px; }
+.sj-class-row { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: center; }
+.check-wrap .num-in { width: 70px; margin-left: 6px; }
+
+/* ---------- enrol students modal ---------- */
+.en-list { max-height: 52vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 8px; margin-top: 8px; }
+.en-row { display: flex; gap: 8px; align-items: baseline; padding: 4px 2px; border-bottom: 1px solid var(--line); }
+.en-row:last-child { border-bottom: 0; }
+
+/* ---------- attendance ---------- */
+.att-prev th, .att-prev td { text-align: center; padding: 4px 6px; }
+.att-prev td:nth-child(3), .att-prev th:nth-child(3) { text-align: left; }
+.att-title { font-size: 15pt; font-weight: 800; letter-spacing: .04em; color: #000; }
+.att-month { font-size: 11pt; font-weight: 600; color: #000; }
+.att-info { display: flex; gap: 4mm 8mm; flex-wrap: wrap; font-size: 10pt; margin: 1mm 0 2.5mm; padding-bottom: 1.5mm; border-bottom: .3mm solid #000; color: #000; }
+.att-info b { margin-right: 2mm; }
+table.att-table { width: calc(100% - .6mm); table-layout: fixed; border-collapse: collapse; border: .3mm solid #000; font-size: 8.5pt; color: #000; }
+.att-table th, .att-table td { border: .25mm solid #000; padding: 0 .6mm; text-align: center; height: 5.6mm; overflow: hidden; white-space: nowrap; background: #fff; }
+.att-table thead th { height: 5mm; font-weight: 700; background: #eee; font-size: 8pt; }
+.att-table .att-w { font-weight: 400; font-size: 6.5pt; }
+.att-table .att-name, .att-table td.att-name { text-align: left; padding-left: 1.2mm; text-overflow: ellipsis; }
+.att-table td.att-id, .att-table td.att-n, .att-table td.att-cl { font-size: 8pt; }
+.att-table col.att-c-n { width: 8mm; }
+.att-table col.att-c-id { width: 19mm; }
+.att-table col.att-c-name { width: 62mm; }
+.att-table col.att-c-cl { width: 12mm; }
+.att-table col.att-c-tot { width: 13mm; }
+.att-foot { display: flex; justify-content: space-between; gap: 6mm; font-size: 8pt; margin-top: 2mm; color: #000; }
+.att-table, .att-table th, .att-table td { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
+/* ---------- academic calendar ---------- */
+.cal-bar h2 { margin: 0 8px; font-size: 1.15rem; }
+.cal-seg { display: inline-flex; gap: 4px; }
+.cal-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 6px 0 10px; }
+.cal-leg { display: inline-flex; align-items: center; gap: 6px; font-size: .82rem; }
+.cal-sw { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(0, 0, 0, .35); display: inline-block; }
+.cal-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 6px; border: 1px solid rgba(0, 0, 0, .3); }
+.cal-month { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: #fff; }
+.cal-dow { display: grid; grid-template-columns: repeat(7, 1fr); background: var(--teal-700); color: #fff; font-weight: 700; font-size: .8rem; text-align: center; }
+.cal-dow span { padding: 6px 0; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-auto-rows: minmax(92px, auto); }
+.cal-cell { border-top: 1px solid var(--line); border-left: 1px solid var(--line); padding: 3px 4px; cursor: pointer; min-width: 0; overflow: hidden; background: #fff; }
+.cal-cell:nth-child(7n+1) { border-left: 0; }
+.cal-cell.cal-we { background: #f3f6f6; }
+.cal-cell.cal-hol { background: #fff7b3; }
+.cal-cell.cal-out .cal-num { color: #9aa8a7; }
+.cal-cell.cal-today { box-shadow: inset 0 0 0 2px var(--gold-500); }
+.cal-num { font-weight: 700; font-size: .85rem; display: block; margin-bottom: 2px; }
+.cal-evs { display: flex; flex-direction: column; gap: 2px; }
+.cal-chip { border: 0; border-radius: 4px; padding: 1px 5px; font-size: .72rem; line-height: 1.3; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; font-family: inherit; }
+.cal-chip small { font-size: .66rem; opacity: .85; }
+.cal-more { font-size: .7rem; color: var(--ink-2); }
+.cal-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.cal-wcol { border: 1px solid var(--line); border-radius: var(--radius); background: #fff; min-height: 260px; overflow: hidden; }
+.cal-wcol.cal-we { background: #f3f6f6; }
+.cal-wcol.cal-hol { background: #fff7b3; }
+.cal-wcol.cal-today { box-shadow: inset 0 0 0 2px var(--gold-500); }
+.cal-whead { width: 100%; border: 0; background: var(--teal-700); color: #fff; padding: 6px; font: inherit; font-size: .82rem; cursor: pointer; }
+.cal-wbody { display: flex; flex-direction: column; gap: 5px; padding: 6px; }
+.cal-card { display: flex; flex-direction: column; gap: 1px; text-align: left; border: 0; border-left: 5px solid #999; border-radius: 4px; padding: 4px 7px; font: inherit; font-size: .8rem; cursor: pointer; color: var(--ink); }
+.cal-card span, .cal-card small { font-size: .72rem; color: var(--ink-2); }
+.cal-daylist { display: grid; gap: 6px; }
+.cal-year { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 12px; }
+.cy-m { border: 1px solid var(--line); border-radius: var(--radius); background: #fff; padding-bottom: 6px; overflow: hidden; }
+.cy-title { width: 100%; border: 0; background: var(--teal-700); color: #fff; font: inherit; font-weight: 700; font-size: .85rem; padding: 5px; cursor: pointer; }
+.cy-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; padding: 4px 6px 0; text-align: center; }
+.cy-h { font-size: .66rem; font-weight: 700; color: var(--ink-2); }
+.cy-d { border: 0; background: transparent; font: inherit; font-size: .74rem; padding: 3px 0; border-radius: 3px; cursor: pointer; color: var(--ink); }
+.cy-d.cy-we { color: #7b8a89; }
+.cy-d.cy-on { font-weight: 700; }
+.cy-d.cy-today { box-shadow: inset 0 0 0 2px var(--gold-500); }
+table.cal-list tr[data-act] { cursor: pointer; }
+.cal-sheet .att-title, .cal-sheet .att-month { text-align: right; }
+.cal-print-h { font-size: 12pt; margin: 2mm 0; color: #000; }
+.cal-legend-print { margin-top: 2.5mm; font-size: 8pt; color: #000; }
+.cal-sheet .cal-grid { grid-auto-rows: 23mm; }
+.cal-sheet .cal-cell { cursor: default; }
+.cal-sheet .cal-chip { font-size: 6.5pt; padding: 0 1mm; }
+.cal-sheet .cal-dow, .cal-sheet .cal-cell, .cal-sheet .cal-chip, .cal-sheet .cy-title, .cal-sheet .cy-d, .cal-sheet .cal-sw, .cal-sheet .cal-card, .cal-sheet .cal-whead, .cal-sheet .cal-wcol, .cal-sheet .cal-dot { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.cal-sheet .cal-year-print { grid-template-columns: repeat(4, 1fr); gap: 3.5mm; }
+.cal-sheet .cy-d { font-size: 7.5pt; padding: .6mm 0; }
+.cal-sheet .cy-title { font-size: 8.5pt; padding: 1mm; }
+.cal-sheet .cy-m { padding-bottom: 1mm; }
+.cal-sheet .cal-wcol { min-height: 120mm; }
+.cal-sheet table.cal-list { font-size: 8pt; }
+.cal-sheet .cal-list-cols { column-count: 2; column-gap: 6mm; }
+.cal-sheet table.cal-list th, .cal-sheet table.cal-list td { padding: 1mm 1.5mm; }
+
+/* ---------- AI assistant (admin) ---------- */
+.ai-box { position: fixed; right: 14px; bottom: 14px; z-index: 40; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.ai-fab { border: 0; border-radius: 999px; background: var(--teal-700); color: #fff; font: inherit; font-weight: 700; padding: 11px 18px; box-shadow: 0 3px 10px rgba(0, 0, 0, .25); cursor: pointer; }
+.ai-panel { width: min(380px, calc(100vw - 28px)); height: min(520px, 70vh); background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px rgba(0, 0, 0, .28); display: flex; flex-direction: column; overflow: hidden; }
+.ai-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--teal-700); color: #fff; }
+.ai-head .muted { color: #cde; flex: 1; }
+.ai-head .icon-btn { color: #fff; }
+.ai-msgs { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; background: var(--teal-50); }
+.ai-msg { max-width: 88%; padding: 7px 10px; border-radius: 10px; font-size: .88rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-me { align-self: flex-end; background: var(--teal-700); color: #fff; }
+.ai-bot { align-self: flex-start; background: #fff; border: 1px solid var(--line); }
+.ai-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px 0; }
+.ai-q { cursor: pointer; border: 0; font-family: inherit; }
+.ai-form { display: flex; gap: 6px; padding: 8px; }
+.ai-form input { flex: 1; }
+.ai-note { padding: 0 10px 8px; }
+@media print { .ai-box { display: none !important; } }
+@media (max-width: 720px) {
+  .cal-grid { grid-auto-rows: minmax(64px, auto); }
+  .cal-chip small { display: none; }
+  .cal-week { grid-template-columns: 1fr; }
+  .cal-wcol { min-height: 0; }
+  .ai-box { right: 8px; bottom: 8px; }
 }
