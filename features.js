@@ -1,22 +1,7 @@
 /* =====================================================================
    IISM Academic Manager - extra tabs
-   Attendance lists, Academic calendar, Activity log (admin) and the
-   admin-only AI assistant.  Loaded by app.js:  installFeatures(api).
+   Attendance lists, Academic calendar and Activity log (admin).  Loaded by app.js:  installFeatures(api).
    ===================================================================== */
-
-import { app } from './firebase-config.js';
-
-/* ---------- AI assistant settings (admin only) ---------- */
-/** Gemini model used by the AI assistant through Firebase AI Logic. Change it here if Google retires it.
-    See https://firebase.google.com/docs/ai-logic/models for the models that are currently supported. */
-const AI_MODEL = 'gemini-3.5-flash-lite';
-/** Cost and read limits for the assistant. */
-const AI_MAX_MESSAGES_PER_DAY = 60;     // counted on this device
-const AI_MAX_ROWS_PER_ANSWER = 40;      // rows handed to the model by any single data lookup
-const AI_MAX_OUTPUT_TOKENS = 1024;
-const AI_MAX_TOOL_ROUNDS = 4;
-const AI_FIRESTORE_LIMIT = 100;         // limit() used for the activity-log lookup
-const AI_SDK = 'https://www.gstatic.com/firebasejs/12.17.1/firebase-ai.js';
 
 /* ---------- small date helpers (local time, Monday first) ---------- */
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -35,7 +20,6 @@ export function installFeatures(api) {
   installAttendance(api);
   installCalendar(api);
   installActivity(api);
-  installAssistant(api);
 }
 
 /* =====================================================================
@@ -59,9 +43,10 @@ function installAttendance(api) {
   const now = new Date();
   const A = {
     src: 'mine', teacher: '', assign: '', cls: '', grade: '', subject: '', section: '',
-    month: `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`, days: [0, 1, 2, 3, 4], skip: true, blanks: 0, tname: null
+    month: `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`, dateMode: 'blank', ncols: 19, days: [0, 1, 2, 3, 4], skip: true, blanks: 0,
+    tname: null, subjectText: null, gradeText: null, semText: null, nice: true, showName: true
   };
-  const PER_PAGE = 26;
+  const PER_PAGE = 30;
 
   const aid = (a) => a.id || a._id;
   const myCode = () => (isAdmin() ? A.teacher : (UI.teacher ? UI.teacher.code : ''));
@@ -72,27 +57,31 @@ function installAttendance(api) {
   function sectionFor({ cid, sub, grade, group, teacher }) {
     const c = ctx();
     let list = [];
-    let subjectLabel = '', groupLabel = '', classLabel = '';
+    let subjectLabel = '', groupLabel = '', classLabel = '', gradeLabel = '';
     if (sub) subjectLabel = sub.Name;
     if (cid) {
       classLabel = cid;
+      const crec = c.classById[cid];
+      const g = crec ? Number(crec.Grade) : parseInt(cid, 10);
+      gradeLabel = crec && crec.ClassName ? `${g} ${crec.ClassName}` : cid;
       list = S.students.filter((s) => s.Class === cid);
       if (sub) {
         const enrolled = list.filter((s) => (s.EnrolledSubjects || {})[sub.Name] !== undefined);
         if (enrolled.length) list = enrolled;
       }
     } else if (sub && group === WHOLE_GRADE_GROUP) {
-      classLabel = `Grade ${grade}`; groupLabel = 'Whole grade';
+      classLabel = `Grade ${grade}`; gradeLabel = `${grade}`; groupLabel = 'Whole grade';
       list = S.students.filter((s) => gradeOfStudent(s) === Number(grade));
     } else if (sub && group) {
-      classLabel = `Grade ${grade}`; groupLabel = group;
+      classLabel = `Grade ${grade}`; gradeLabel = `${grade} (group ${group})`; groupLabel = group;
       list = S.students.filter((s) => gradeOfStudent(s) === Number(grade) && (s.EnrolledSubjects || {})[sub.Name] === group);
     }
     if (!teacher && sub) {
       const a = S.assignments.find((x) => x.SubjectID === sub.SubjectID && Number(x.Grade) === Number(grade) && (cid ? normalizeClassId(x.Class, Object.keys(c.classById)) === cid : x.Group === group));
       if (a) teacher = a.TeacherCode;
     }
-    return { classLabel, subjectLabel, groupLabel, teacher: teacher || '', students: list.sort(byName) };
+    const gOrder = (s) => { const x = String(s.Gender || '').trim().toUpperCase().slice(0, 1); return x === 'M' ? 0 : x === 'F' ? 1 : 2; };
+    return { classLabel, gradeLabel, subjectLabel, groupLabel, teacher: teacher || '', students: list.sort((x, y) => gOrder(x) - gOrder(y) || byName(x, y)) };
   }
 
   function sections() {
@@ -131,8 +120,9 @@ function installAttendance(api) {
     return out;
   }
 
-  /** The dates printed as columns. */
+  /** The date columns printed in the header (blank cells like the school sheet, or dates from the calendar). */
   function dateColumns() {
+    if (A.dateMode === 'blank') return Array.from({ length: Math.max(1, Math.min(31, Number(A.ncols) || 19)) }, () => ({ n: '', w: '' }));
     const [y, m] = A.month.split('-').map(Number);
     if (!y || !m) return [];
     const last = daysInMonth(y, m - 1);
@@ -146,71 +136,103 @@ function installAttendance(api) {
       out.push({ n: d, w: DOW3[dowMon(dt)] });
     }
     for (let i = 0; i < Number(A.blanks || 0); i++) out.push({ n: '', w: '' });
-    return out;
+    return out.length ? out : [{ n: '', w: '' }];
   }
 
+  const monthName = () => { const [y, m] = A.month.split('-').map(Number); return y ? MONTHS[m - 1] : ''; };
   const monthTitle = () => { const [y, m] = A.month.split('-').map(Number); return y ? `${MONTHS[m - 1]} ${y}` : ''; };
+  /** Semester heading worked out from the chosen month (August to December = Semester 1). */
+  const autoSemester = () => {
+    const [y, m] = A.month.split('-').map(Number);
+    if (!y) return '';
+    return m >= 7 ? `SEMESTER 1 ${y}-${y + 1}` : `SEMESTER 2 ${y - 1}-${y}`;
+  };
+  const semesterText = () => (A.semText !== null ? A.semText : autoSemester());
   const teacherLine = (sec) => (A.tname !== null ? A.tname : (sec.teacher ? fullName(sec.teacher) : (UI.teacher ? fullName(UI.teacher.code) : '')));
+  const subjectLine = (sec) => (A.subjectText !== null ? A.subjectText : sec.subjectLabel);
+  const gradeLine = (sec) => (A.gradeText !== null ? A.gradeText : sec.gradeLabel);
+  const titleCase = (n) => String(n || '').toLocaleLowerCase().replace(/(^|[\s\-(/])(\p{L})/gu, (m, a, b) => a + b.toLocaleUpperCase());
+  const nameOf = (s) => (A.nice ? titleCase(s.Name) : s.Name);
+  const genderOf = (s) => String(s.Gender || '').trim().toUpperCase().slice(0, 1);
 
-  function sheetsHtml() {
-    const cols = dateColumns();
-    const secs = sections().filter((s) => s.students.length);
+  function sheetPages() {
     const pages = [];
-    secs.forEach((sec) => {
-      const multiClass = uniq(sec.students.map((s) => s.Class)).length > 1;
-      const chunks = [];
-      for (let i = 0; i < sec.students.length; i += PER_PAGE) chunks.push(sec.students.slice(i, i + PER_PAGE));
-      chunks.forEach((chunk, ci) => {
-        pages.push({ sec, chunk, ci, of: chunks.length, multiClass, start: ci * PER_PAGE });
-      });
+    sections().filter((s) => s.students.length).forEach((sec) => {
+      const total = Math.max(1, Math.ceil(sec.students.length / PER_PAGE));
+      for (let ci = 0; ci < total; ci++) pages.push({ sec, chunk: sec.students.slice(ci * PER_PAGE, (ci + 1) * PER_PAGE), start: ci * PER_PAGE });
     });
-    const dateCols = cols.length || 1;
-    return pages.map((p, pi) => {
-      const { sec, chunk, multiClass } = p;
-      const head = sheetBrandHead(`<div class="att-title">ATTENDANCE LIST</div><div class="att-month">${esc(monthTitle())}</div>`);
-      const info = `<div class="att-info">
-        <span><b>Class</b> ${esc(sec.classLabel || '-')}</span>
-        ${sec.subjectLabel ? `<span><b>Subject</b> ${esc(sec.subjectLabel)}</span>` : ''}
-        ${sec.groupLabel ? `<span><b>Group</b> ${esc(sec.groupLabel)}</span>` : ''}
-        <span><b>Teacher</b> ${esc(teacherLine(sec) || '____________________')}</span>
-        <span><b>Students</b> ${sec.students.length}</span></div>`;
-      const th = (t, cls = '') => `<th class="${cls}" rowspan="2">${t}</th>`;
-      const dayHead1 = cols.length ? cols.map((c) => `<th class="att-d">${esc(c.n)}</th>`).join('') : '<th class="att-d"></th>';
-      const dayHead2 = cols.length ? cols.map((c) => `<th class="att-d att-w">${esc(c.w)}</th>`).join('') : '<th class="att-d att-w"></th>';
-      const rows = chunk.map((s, i) => `<tr><td class="att-n">${p.start + i + 1}</td><td class="att-id">${esc(s.StudentID)}</td><td class="att-name">${esc(s.Name)}</td>${multiClass ? `<td class="att-cl">${esc(s.Class)}</td>` : ''}${Array.from({ length: dateCols }, () => '<td></td>').join('')}<td></td></tr>`).join('');
-      const empty = Array.from({ length: Math.max(0, 0) }, () => '').join('');
-      return `<section class="sheet att-sheet">${head}${info}
-        <table class="att-table"><colgroup><col class="att-c-n"><col class="att-c-id"><col class="att-c-name">${multiClass ? '<col class="att-c-cl">' : ''}${Array.from({ length: dateCols }, () => '<col>').join('')}<col class="att-c-tot"></colgroup>
-        <thead><tr>${th('No.')}${th('Student ID')}${th('Name', 'att-name')}${multiClass ? th('Class') : ''}${dayHead1}${th('Total')}</tr><tr>${dayHead2}</tr></thead>
-        <tbody>${rows}${empty}</tbody></table>
-        <div class="att-foot"><span>Present: / &nbsp; Absent: A &nbsp; Late: L &nbsp; Excused: E</span><span>Teacher signature: ____________________ &nbsp; Date: ____________</span><span>Page ${pi + 1} of ${pages.length}</span></div></section>`;
-    }).join('');
+    return pages;
   }
+
+  function sheetHtml(p) {
+    const { sec, chunk, start } = p;
+    const cols = dateColumns();
+    const b = brand();
+    const multiClass = uniq(sec.students.map((s) => s.Class)).length > 1;
+    const dateW = 145 / cols.length;
+    const hasDates = cols.some((c) => c.n !== '');
+    const head1 = cols.map((c) => `<th class="att-d">${hasDates && c.n !== '' ? `<span>${esc(c.n)}</span><small>${esc(c.w)}</small>` : ''}</th>`).join('');
+    const rows = Array.from({ length: PER_PAGE }, (_, i) => {
+      const s = chunk[i];
+      const cells = cols.map(() => '<td></td>').join('');
+      return `<tr><td class="att-n">${start + i + 1}</td><td class="att-name">${s ? `${esc(nameOf(s))}${multiClass ? ` <span class="att-cls">${esc(s.Class)}</span>` : ''}` : ''}</td><td class="att-g">${s ? esc(genderOf(s)) : ''}</td>${cells}<td></td></tr>`;
+    }).join('');
+    const subj = subjectLine(sec);
+    const teacher = teacherLine(sec);
+    return `<section class="sheet att-sheet">
+      <header class="att-head"><div class="att-logo"><img src="${esc(b.logo)}" alt="School logo"></div>
+        <div class="att-heads"><div>${esc(b.name)}</div><div>${esc(semesterText())} : ATTENDANCE SHEET</div></div><div></div></header>
+      <div class="att-info"><span>Subject: ${esc(subj)}</span><span>Grade: ${esc(gradeLine(sec))}</span><span>Month: ${esc(monthName())}</span></div>
+      <table class="att-table"><colgroup><col style="width:8mm"><col><col style="width:17mm">${cols.map(() => `<col style="width:${dateW.toFixed(2)}mm">`).join('')}<col style="width:23.5mm"></colgroup>
+        <thead><tr><th>No.</th><th>Name</th><th>Gender</th>${head1}<th class="att-tot">Total<br>Absence</th></tr></thead>
+        <tbody>${rows}</tbody></table>
+      <div class="att-sign">
+        <div class="att-s1"><i>Prepared by:</i><div class="att-line">${A.showName ? esc(teacher) : ''}</div><span>${esc(subj ? subj + ' ' : '')}Teacher</span></div>
+        <div class="att-s2"><i>Checked by:</i><div class="att-line"></div><span>Coordinator</span></div>
+        <div class="att-s3"><i>Verified by:</i><div class="att-line"></div><span>Academic Coordinator</span></div>
+        <div class="att-s4"><i>Endorsed by:</i><div class="att-line"></div><span>Principal</span></div>
+      </div></section>`;
+  }
+
+  const sheetsHtml = () => sheetPages().map(sheetHtml).join('');
 
   function build() {
     const root = $('#view-attendance');
-    root.innerHTML = `<div class="panel"><h2>Attendance list</h2>
-      <p class="muted small">Choose a class, one of your subjects, or any subject group. Pick the month and the weekdays and the sheet fills in the dates, skipping holidays and breaks from the Calendar tab. Print it to PDF or download it as Excel.</p>
+    root.innerHTML = `<div class="panel"><h2>Attendance sheet</h2>
+      <p class="muted small">Choose your subject, a class, or any subject group. The sheet follows the school template: A4 landscape, boys first then girls, 30 rows, blank date columns and a Total Absence column. Print it to PDF or download it as Excel.</p>
       <div id="at-controls"></div></div>
       <div class="panel"><div class="toolbar"><b id="at-sum"></b><span class="spacer"></span>
         <button type="button" class="btn btn-primary" data-act="pdf">Print / save as PDF</button>
         <button type="button" class="btn" data-act="xlsx">Download Excel</button></div>
-      <div class="table-wrap" id="at-preview"></div></div>`;
+      <div class="att-screen" id="at-preview"></div></div>`;
+    const reset = () => { A.tname = null; A.subjectText = null; A.gradeText = null; };
     root.addEventListener('change', (e) => {
       const t = e.target;
-      if (t.name === 'at-src') { A.src = t.value; A.assign = ''; refresh(); }
-      else if (t.id === 'at-teacher') { A.teacher = t.value; A.assign = ''; A.tname = null; refresh(); }
-      else if (t.id === 'at-assign') { A.assign = t.value; A.tname = null; refresh(); }
-      else if (t.id === 'at-cls') { A.cls = t.value; A.tname = null; refresh(); }
-      else if (t.id === 'at-grade') { A.grade = t.value; A.subject = ''; A.section = ''; refresh(); }
-      else if (t.id === 'at-subject') { A.subject = t.value; A.section = ''; refresh(); }
-      else if (t.id === 'at-section') { A.section = t.value; A.tname = null; refresh(); }
-      else if (t.id === 'at-month') { A.month = t.value || A.month; refresh(); }
+      if (t.name === 'at-src') { A.src = t.value; A.assign = ''; reset(); refresh(); }
+      else if (t.id === 'at-teacher') { A.teacher = t.value; A.assign = ''; reset(); refresh(); }
+      else if (t.id === 'at-assign') { A.assign = t.value; reset(); refresh(); }
+      else if (t.id === 'at-cls') { A.cls = t.value; reset(); refresh(); }
+      else if (t.id === 'at-grade') { A.grade = t.value; A.subject = ''; A.section = ''; reset(); refresh(); }
+      else if (t.id === 'at-subject') { A.subject = t.value; A.section = ''; reset(); refresh(); }
+      else if (t.id === 'at-section') { A.section = t.value; reset(); refresh(); }
+      else if (t.id === 'at-month') { A.month = t.value || A.month; A.semText = null; refresh(); }
+      else if (t.name === 'at-dm') { A.dateMode = t.value; refresh(); }
+      else if (t.id === 'at-ncols') { A.ncols = Math.max(1, Math.min(31, Number(t.value) || 19)); refresh(); }
       else if (t.id === 'at-skip') { A.skip = t.checked; refresh(); }
       else if (t.id === 'at-blanks') { A.blanks = Math.max(0, Math.min(10, Number(t.value) || 0)); refresh(); }
+      else if (t.id === 'at-nice') { A.nice = t.checked; refresh(); }
+      else if (t.id === 'at-showname') { A.showName = t.checked; refresh(); }
       else if (t.dataset && t.dataset.atDay !== undefined) { A.days = $$('[data-at-day]:checked', root).map((i) => Number(i.dataset.atDay)); refresh(); }
     });
-    root.addEventListener('input', (e) => { if (e.target.id === 'at-tname') { A.tname = e.target.value; } });
+    root.addEventListener('input', (e) => {
+      const id = e.target.id;
+      if (id === 'at-tname') A.tname = e.target.value;
+      else if (id === 'at-subj') A.subjectText = e.target.value;
+      else if (id === 'at-gr') A.gradeText = e.target.value;
+      else if (id === 'at-sem') A.semText = e.target.value;
+      else return;
+      paintPreview();
+    });
     bindActions(root, {
       pdf: () => {
         const html = sheetsHtml();
@@ -230,16 +252,28 @@ function installAttendance(api) {
       .map((a) => ({ value: aid(a), label: `${a.SubjectID} - ${a.Class ? 'Class ' + a.Class : a.Group === WHOLE_GRADE_GROUP ? 'Grade ' + a.Grade + ' whole grade' : 'Grade ' + a.Grade + ' group ' + a.Group}` }));
   }
 
+  function paintPreview() {
+    const root = $('#view-attendance');
+    if (!root || !$('#at-preview', root)) return;
+    const pages = sheetPages();
+    const cols = dateColumns();
+    const secs = sections();
+    const total = secs.reduce((n, s) => n + s.students.length, 0);
+    $('#at-sum', root).textContent = pages.length ? `${total} student(s), ${pages.length} page(s), ${cols.length} date column(s)` : 'Nothing chosen yet';
+    $('#at-preview', root).innerHTML = pages.length
+      ? `<p class="muted small">Preview of the first page (${pages.length} page(s) in total).</p><div class="att-scroll">${sheetHtml(pages[0])}</div>`
+      : '<p class="empty">Choose a class, one of your subjects or a group to preview the attendance sheet.</p>';
+  }
+
   function refresh() {
     const root = $('#view-attendance');
     if (!root || !$('#at-controls', root)) return;
     const c = ctx();
     if (!isAdmin() && !UI.teacher) {
-      $('#at-controls', root).innerHTML = '<p class="muted">Teacher sign in is needed to make attendance lists.</p>';
+      $('#at-controls', root).innerHTML = '<p class="muted">Teacher sign in is needed to make attendance sheets.</p>';
       $('#at-preview', root).innerHTML = ''; $('#at-sum', root).textContent = '';
       return;
     }
-    if (A.src === 'mine' && !isAdmin() && !mineOptions().length && S.classes.length) { /* still allowed: the other two ways below */ }
     const teachers = S.staff.filter((s) => c && s.TeacherCode).map((s) => ({ value: s.TeacherCode, label: s.TeacherCode })).sort((a, b) => natCompare(a.label, b.label));
     const grades = api.gradeList();
     const subs = A.grade ? offeredSubjects(A.grade) : [];
@@ -255,66 +289,71 @@ function installAttendance(api) {
         <div><label class="lbl" for="at-section">Class or group</label><select id="at-section" class="cell-input" ${A.subject ? '' : 'disabled'}>${options(sectionChoices(), A.section, { blank: 'Choose class or group' })}</select></div>`;
     }
     const secs = sections();
-    const tn = A.tname !== null ? A.tname : (secs[0] ? teacherLine(secs[0]) : '');
+    const first = secs[0];
+    const tn = first ? teacherLine(first) : (A.tname || '');
+    const sj = first ? subjectLine(first) : (A.subjectText || '');
+    const gr = first ? gradeLine(first) : (A.gradeText || '');
     const active = document.activeElement && document.activeElement.id;
     $('#at-controls', root).innerHTML = `
-      <div class="btn-row"><span class="lbl">Make the list from</span>
+      <div class="btn-row"><span class="lbl">Make the sheet from</span>
         <label class="check"><input type="radio" name="at-src" value="mine" ${A.src === 'mine' ? 'checked' : ''}> My subjects</label>
         <label class="check"><input type="radio" name="at-src" value="class" ${A.src === 'class' ? 'checked' : ''}> A class</label>
         <label class="check"><input type="radio" name="at-src" value="subject" ${A.src === 'subject' ? 'checked' : ''}> A subject, class or group</label></div>
       <div class="form-grid">${pick}
         <div><label class="lbl" for="at-month">Month</label><input type="month" id="at-month" class="cell-input" value="${esc(A.month)}"></div>
-        <div><label class="lbl" for="at-tname">Teacher name on the sheet</label><input id="at-tname" class="cell-input" value="${esc(tn)}" placeholder="Teacher name"></div>
-        <div class="full"><span class="lbl">Days of the week</span><div class="check-grid check-wrap">${DOW3.map((d, i) => `<label class="check"><input type="checkbox" data-at-day="${i}" ${A.days.includes(i) ? 'checked' : ''}> ${d}</label>`).join('')}
+        <div><label class="lbl" for="at-sem">Heading (before : ATTENDANCE SHEET)</label><input id="at-sem" class="cell-input" value="${esc(semesterText())}"></div>
+        <div><label class="lbl" for="at-subj">Subject on the sheet</label><input id="at-subj" class="cell-input" value="${esc(sj)}" placeholder="Subject"></div>
+        <div><label class="lbl" for="at-gr">Grade on the sheet</label><input id="at-gr" class="cell-input" value="${esc(gr)}" placeholder="e.g. 10 Ibnu Nafis"></div>
+        <div><label class="lbl" for="at-tname">Teacher name (Prepared by)</label><input id="at-tname" class="cell-input" value="${esc(tn)}" placeholder="Teacher name"></div>
+        <div class="full"><span class="lbl">Date columns</span><div class="check-grid check-wrap">
+          <label class="check"><input type="radio" name="at-dm" value="blank" ${A.dateMode === 'blank' ? 'checked' : ''}> Blank, write the dates by hand (as the school sheet)</label>
+          <label class="check"><input type="radio" name="at-dm" value="dates" ${A.dateMode === 'dates' ? 'checked' : ''}> Fill in the dates of the month</label>
+          ${A.dateMode === 'blank' ? `<label class="check">Number of columns <input type="number" id="at-ncols" class="cell-input num-in" min="1" max="31" value="${Number(A.ncols) || 19}"></label>` : ''}</div></div>
+        ${A.dateMode === 'dates' ? `<div class="full"><span class="lbl">Days of the week</span><div class="check-grid check-wrap">${DOW3.map((d, i) => `<label class="check"><input type="checkbox" data-at-day="${i}" ${A.days.includes(i) ? 'checked' : ''}> ${d}</label>`).join('')}
           <label class="check"><input type="checkbox" id="at-skip" ${A.skip ? 'checked' : ''}> Skip holidays and breaks in the Calendar tab</label>
-          <label class="check">Extra blank columns <input type="number" id="at-blanks" class="cell-input num-in" min="0" max="10" value="${Number(A.blanks) || 0}"></label></div></div>
+          <label class="check">Extra blank columns <input type="number" id="at-blanks" class="cell-input num-in" min="0" max="10" value="${Number(A.blanks) || 0}"></label></div></div>` : ''}
+        <div class="full"><div class="check-grid check-wrap">
+          <label class="check"><input type="checkbox" id="at-nice" ${A.nice ? 'checked' : ''}> Write names in capitals and small letters</label>
+          <label class="check"><input type="checkbox" id="at-showname" ${A.showName ? 'checked' : ''}> Print the teacher name on the Prepared by line</label></div></div>
       </div>`;
     if (active && $('#' + active, root)) { const el = $('#' + active, root); if (el.focus) el.focus(); }
-    const cols = dateColumns();
-    const total = secs.reduce((n, s) => n + s.students.length, 0);
-    $('#at-sum', root).textContent = secs.length ? `${total} student(s) on ${secs.length} sheet(s), ${cols.length} date column(s)` : 'Nothing chosen yet';
-    const first = secs.find((s) => s.students.length);
-    $('#at-preview', root).innerHTML = first ? previewHtml(first, cols) : '<p class="empty">Choose a class, one of your subjects or a group to preview the attendance sheet.</p>';
-  }
-
-  function previewHtml(sec, cols) {
-    const multi = uniq(sec.students.map((s) => s.Class)).length > 1;
-    const rows = sec.students.slice(0, 8).map((s, i) => `<tr><td>${i + 1}</td><td>${esc(s.StudentID)}</td><td>${esc(s.Name)}</td>${multi ? `<td>${esc(s.Class)}</td>` : ''}${cols.map(() => '<td></td>').join('')}<td></td></tr>`).join('');
-    return `<p class="muted small">Preview of the first sheet: ${esc([sec.classLabel, sec.subjectLabel, sec.groupLabel].filter(Boolean).join(' / '))} (first 8 of ${sec.students.length} students).</p>
-      <table class="data att-prev"><thead><tr><th>No.</th><th>Student ID</th><th>Name</th>${multi ? '<th>Class</th>' : ''}${cols.map((c) => `<th>${esc(c.n)}<br><small>${esc(c.w)}</small></th>`).join('')}<th>Total</th></tr></thead><tbody>${rows}</tbody></table>`;
+    paintPreview();
   }
 
   async function exportXlsx() {
-    const secs = sections().filter((s) => s.students.length);
-    if (!secs.length) { toast('Choose a class, group or subject with students first.', 'info'); return; }
+    const pages = sheetPages();
+    if (!pages.length) { toast('Choose a class, group or subject with students first.', 'info'); return; }
     let X;
     try { X = await ensureXLSX(); } catch (e) { toast('The Excel library could not be loaded. Check the internet connection.', 'error'); return; }
     const cols = dateColumns();
     const wb = X.utils.book_new();
     const used = new Set();
     const b = brand();
-    secs.forEach((sec) => {
-      const multi = uniq(sec.students.map((s) => s.Class)).length > 1;
-      const fixed = multi ? 4 : 3;
-      const dc = cols.length || 1;
-      const width = fixed + dc + 1;
+    const dc = cols.length, width = 3 + dc + 1;
+    const hasDates = cols.some((c) => c.n !== '');
+    pages.forEach((p) => {
+      const { sec, chunk, start } = p;
+      const subj = subjectLine(sec), teacher = teacherLine(sec);
       const aoa = [
-        [b.name], ['ATTENDANCE LIST - ' + monthTitle()],
-        ['Class', sec.classLabel, '', sec.subjectLabel ? 'Subject' : '', sec.subjectLabel, '', sec.groupLabel ? 'Group' : '', sec.groupLabel],
-        ['Teacher', teacherLine(sec)], [],
-        ['No.', 'Student ID', 'Name', ...(multi ? ['Class'] : []), ...(cols.length ? cols.map((c) => c.n) : ['']), 'Total'],
-        ['', '', '', ...(multi ? [''] : []), ...(cols.length ? cols.map((c) => c.w) : ['']), '']
+        [b.name], [`${semesterText()} : ATTENDANCE SHEET`], [],
+        [`Subject: ${subj}`, '', '', `Grade: ${gradeLine(sec)}`, ...Array.from({ length: Math.max(0, dc - 2) }, () => ''), '', `Month: ${monthName()}`],
+        ['No.', 'Name', 'Gender', ...cols.map((c) => (hasDates && c.n !== '' ? c.n : '')), 'Total Absence']
       ];
-      sec.students.forEach((s, i) => aoa.push([i + 1, s.StudentID, s.Name, ...(multi ? [s.Class] : []), ...Array.from({ length: dc }, () => ''), '']));
-      aoa.push([], ['Present: /   Absent: A   Late: L   Excused: E'], ['Teacher signature: ____________________', '', '', 'Date: ____________']);
+      for (let i = 0; i < PER_PAGE; i++) {
+        const s = chunk[i];
+        aoa.push([start + i + 1, s ? nameOf(s) : '', s ? genderOf(s) : '', ...Array.from({ length: dc }, () => ''), '']);
+      }
+      aoa.push([], ['Prepared by:', '', '', '', 'Checked by:', '', '', '', '', 'Verified by:', '', '', '', '', 'Endorsed by:']);
+      aoa.push([A.showName ? teacher : '']);
+      aoa.push([`${subj ? subj + ' ' : ''}Teacher`, '', '', '', 'Coordinator', '', '', '', '', 'Academic Coordinator', '', '', '', '', 'Principal']);
       const ws = X.utils.aoa_to_sheet(aoa);
-      ws['!cols'] = [{ wch: 5 }, { wch: 10 }, { wch: 34 }, ...(multi ? [{ wch: 7 }] : []), ...Array.from({ length: dc }, () => ({ wch: 4.5 })), { wch: 8 }];
-      ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: Math.max(5, width - 1) } }, { s: { r: 1, c: 0 }, e: { r: 1, c: Math.max(5, width - 1) } }];
-      ws['!pageSetup'] = { orientation: 'landscape', paperSize: 9, fitToWidth: 1, fitToHeight: 0 };
+      ws['!cols'] = [{ wch: 5 }, { wch: 38 }, { wch: 8 }, ...Array.from({ length: dc }, () => ({ wch: 4.6 })), { wch: 14 }];
+      ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: width - 1 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: width - 1 } }];
+      ws['!pageSetup'] = { orientation: 'landscape', paperSize: 9, fitToWidth: 1, fitToHeight: 1 };
       ws['!sheetPr'] = { pageSetUpPr: { fitToPage: true } };
-      let name = [sec.classLabel, sec.subjectLabel, sec.groupLabel].filter(Boolean).join(' ').replace(/[\\/?*[\]:]/g, '-').slice(0, 28) || 'Attendance';
+      let name = [sec.classLabel, sec.subjectLabel, sec.groupLabel].filter(Boolean).join(' ').replace(/[\\/?*[\]:]/g, '-').slice(0, 26) || 'Attendance';
       let k = 2; const base = name;
-      while (used.has(name.toLowerCase())) name = `${base.slice(0, 26)} ${k++}`;
+      while (used.has(name.toLowerCase())) name = `${base.slice(0, 24)} ${k++}`;
       used.add(name.toLowerCase());
       X.utils.book_append_sheet(wb, ws, name);
     });
@@ -1016,199 +1055,4 @@ function installActivity(api) {
 
   VIEWS.activity = { build, refresh: () => { if (isAdmin() && !L.loaded && !L.loading && !L.err) paint(); else if (!isAdmin()) { L.rows = []; L.loaded = false; } } };
   void S; void $$; void logActivity;
-}
-
-/* =====================================================================
-   AI assistant (admin only) - Firebase AI Logic + Gemini
-   The model never sees the whole database. It can only call the small
-   look-up functions below, and each returns at most AI_MAX_ROWS_PER_ANSWER rows
-   from data already loaded in the app (the only extra database read is the
-   activity log, fetched with limit()).
-   ===================================================================== */
-
-function installAssistant(api) {
-  const { S, COL, store, $, esc, isAdmin, ctx, fullName, subjectName, natCompare, uniq, IS_CONFIGURED, toast } = api;
-  let box = null, session = null, sdk = null, busy = false;
-
-  const dayKey = () => `iism.ai.${new Date().toISOString().slice(0, 10)}`;
-  const used = () => Number(localStorage.getItem(dayKey()) || 0);
-  const bump = () => { try { localStorage.setItem(dayKey(), String(used() + 1)); } catch (e) { /* ignored */ } };
-  const cap = (rows, extra = {}) => ({ total: rows.length, shown: Math.min(rows.length, AI_MAX_ROWS_PER_ANSWER), rows: rows.slice(0, AI_MAX_ROWS_PER_ANSWER), ...extra });
-  const stu = (s) => ({ id: s.StudentID, name: s.Name, class: s.Class, grade: s.Grade, ie: !!s.IntensiveEnglish });
-  const lc = (v) => String(v == null ? '' : v).toLowerCase();
-
-  const TOOLS = {
-    school_summary: () => {
-      const byGrade = {};
-      S.students.forEach((s) => { byGrade[s.Grade] = (byGrade[s.Grade] || 0) + 1; });
-      const ev = Object.values(ctx().evals || {});
-      return { students: S.students.length, studentsByGrade: byGrade, staff: S.staff.length, classes: S.classes.length, subjects: S.subjects.length, teachingAssignments: S.assignments.length, exams: S.exams.length, calendarEvents: S.calendar.length, studentsMissingRequiredSubjects: ev.filter((e) => e.issues && e.issues.missing).length, studentsWithExtraSubjects: ev.filter((e) => e.issues && e.issues.extra).length, studentsWithExceptions: ev.filter((e) => e.issues && e.issues.exception).length };
-    },
-    find_students: ({ name = '', grade = 0, class_id = '', subject = '', group = '' } = {}) => {
-      let list = S.students;
-      if (name) list = list.filter((s) => lc(s.Name).includes(lc(name)) || lc(s.StudentID) === lc(name));
-      if (grade) list = list.filter((s) => Number(s.Grade) === Number(grade));
-      if (class_id) list = list.filter((s) => lc(s.Class) === lc(class_id));
-      if (subject) {
-        const sub = S.subjects.find((x) => lc(x.SubjectID) === lc(subject) || lc(x.Name) === lc(subject));
-        const sn = sub ? sub.Name : subject;
-        list = list.filter((s) => (s.EnrolledSubjects || {})[sn] !== undefined && (!group || (s.EnrolledSubjects || {})[sn] === group));
-      }
-      return cap(list.sort((a, b) => natCompare(a.Name, b.Name)).map(stu));
-    },
-    student_detail: ({ student_id = '' } = {}) => {
-      const s = S.students.find((x) => lc(x.StudentID) === lc(student_id) || lc(x.Name) === lc(student_id));
-      if (!s) return { error: 'No such student.' };
-      const e = (ctx().evals || {})[s.StudentID] || {};
-      return { ...stu(s), stream: s.Stream, enrolledSubjects: s.EnrolledSubjects || {}, missing: (e.missing || []).map((m) => m.label), extra: e.extras || [], exception: !!s.ApprovedException, notes: s.SubjectOverrideNotes || '' };
-    },
-    enrolment_issues: ({ kind = 'missing', grade = 0 } = {}) => {
-      const rows = S.students.filter((s) => (!grade || Number(s.Grade) === Number(grade))).map((s) => ({ s, e: (ctx().evals || {})[s.StudentID] || {} }))
-        .filter(({ e }) => e.issues && (kind === 'extra' ? e.issues.extra : kind === 'exception' ? e.issues.exception : e.issues.missing))
-        .map(({ s, e }) => ({ ...stu(s), missing: (e.missing || []).map((m) => m.label), extra: e.extras || [] }));
-      return cap(rows, { kind });
-    },
-    teacher_workload: ({ teacher = '' } = {}) => {
-      const t = S.staff.find((x) => lc(x.TeacherCode) === lc(teacher) || lc(x.Name).includes(lc(teacher)));
-      if (!t) return { error: 'No such teacher.' };
-      const asg = S.assignments.filter((a) => a.TeacherCode === t.TeacherCode).map((a) => ({ subject: subjectName(a.SubjectID), grade: a.Grade, class: a.Class || '', group: a.Group || '', venue: a.Venue || '', students: api.ctx && api.assignmentStudentCount ? api.assignmentStudentCount(a) : undefined }));
-      const slots = S.timetable.filter((x) => x.TeacherCode === t.TeacherCode && (x.Entries || []).length).length;
-      return { code: t.TeacherCode, name: t.Name, role: t.Role, assignments: asg.slice(0, AI_MAX_ROWS_PER_ANSWER), assignmentCount: asg.length, timetableSlotsFilled: slots };
-    },
-    list_assignments: ({ subject = '', grade = 0, teacher = '' } = {}) => {
-      let list = S.assignments;
-      if (subject) list = list.filter((a) => lc(a.SubjectID) === lc(subject) || lc(subjectName(a.SubjectID)).includes(lc(subject)));
-      if (grade) list = list.filter((a) => Number(a.Grade) === Number(grade));
-      if (teacher) list = list.filter((a) => lc(a.TeacherCode) === lc(teacher));
-      return cap(list.map((a) => ({ teacher: a.TeacherCode, subject: subjectName(a.SubjectID), grade: a.Grade, class: a.Class || '', group: a.Group || '', venue: a.Venue || '' })));
-    },
-    exam_schedule: ({ grade = 0, subject = '', date = '' } = {}) => {
-      let list = S.exams;
-      if (grade) list = list.filter((x) => Number(x.Grade) === Number(grade));
-      if (subject) list = list.filter((x) => lc(x.SubjectID) === lc(subject) || lc(subjectName(x.SubjectID)).includes(lc(subject)));
-      if (date) list = list.filter((x) => x.Date === date);
-      return cap(list.slice().sort((a, b) => String(a.Date).localeCompare(String(b.Date)) || String(a.StartTime).localeCompare(String(b.StartTime))).map((x) => ({ subject: subjectName(x.SubjectID), paper: x.PaperName, grade: x.Grade, date: x.Date, start: x.StartTime, end: x.EndTime, venue: x.VenueID, invigilators: (x.InvigilatorTeacherCodes || []).join(', '), students: (x.AssignedStudentIDs || []).length })));
-    },
-    calendar_events: ({ from = '', to = '' } = {}) => {
-      let list = S.calendar;
-      if (from) list = list.filter((e) => (e.End || e.Start) >= from);
-      if (to) list = list.filter((e) => e.Start <= to);
-      return cap(list.slice().sort((a, b) => String(a.Start).localeCompare(String(b.Start))).map((e) => ({ title: e.Title, start: e.Start, end: e.End || e.Start, type: e.Type, holiday: isHolidayEv(e) })));
-    },
-    recent_activity: async ({ actor = '', max = 30 } = {}) => {
-      const n = Math.max(1, Math.min(Number(max) || 30, AI_FIRESTORE_LIMIT));
-      const rows = await store.recent(COL.activity, 'At', n);
-      return cap(rows.filter((r) => !actor || lc(r.Actor) === lc(actor)).map((r) => ({ at: r.At, who: r.Actor, action: r.Action, summary: r.Summary })));
-    }
-  };
-
-  function declarations(S2) {
-    const { Schema } = sdk;
-    const str = (d) => Schema.string({ description: d });
-    const num = (d) => Schema.integer({ description: d });
-    const obj = (props, optional) => Schema.object({ properties: props, optionalProperties: optional || Object.keys(props) });
-    return [{
-      functionDeclarations: [
-        { name: 'school_summary', description: 'Counts of students, staff, classes, subjects, assignments, exams and calendar events, plus enrolment health totals.' },
-        { name: 'find_students', description: 'Find students by name or ID, grade, class, subject and group. Returns a total and at most 40 rows.', parameters: obj({ name: str('Part of the name or the exact StudentID'), grade: num('Grade 7 to 11'), class_id: str('Class such as 10F'), subject: str('Subject name or ID such as Mathematics or MAT'), group: str('Group code such as 01') }) },
-        { name: 'student_detail', description: 'Everything about one student: subjects, missing and extra subjects, exception.', parameters: obj({ student_id: str('StudentID or exact name') }, []) },
-        { name: 'enrolment_issues', description: 'Students missing required subjects, taking extra subjects, or with approved exceptions.', parameters: obj({ kind: str('missing, extra or exception'), grade: num('Grade 7 to 11') }) },
-        { name: 'teacher_workload', description: 'Subjects, classes, groups and timetable usage of one teacher.', parameters: obj({ teacher: str('TeacherCode or part of the name') }, []) },
-        { name: 'list_assignments', description: 'Teaching assignments filtered by subject, grade or teacher.', parameters: obj({ subject: str('Subject name or ID'), grade: num('Grade 7 to 11'), teacher: str('TeacherCode') }) },
-        { name: 'exam_schedule', description: 'Exam papers filtered by grade, subject or date (YYYY-MM-DD).', parameters: obj({ grade: num('Grade 7 to 11'), subject: str('Subject name or ID'), date: str('YYYY-MM-DD') }) },
-        { name: 'calendar_events', description: 'School calendar events between two dates (YYYY-MM-DD).', parameters: obj({ from: str('First day'), to: str('Last day') }) },
-        { name: 'recent_activity', description: 'The newest entries of the activity log (what teachers and the admin did).', parameters: obj({ actor: str('TeacherCode or Admin'), max: num('How many entries, up to 100') }) }
-      ]
-    }];
-    void S2;
-  }
-
-  const SYSTEM = `You are the data assistant of the IISM Academic Manager, a school management app for International Islamic School Malaysia (Secondary). Answer only from the look-up functions. Never invent students, teachers or numbers. Use short answers, use plain text without markdown tables, and say when a result was cut off at 40 rows so the admin can narrow the question. Today is ${new Date().toISOString().slice(0, 10)}. Student names and IDs are school records: share them only with the admin who asks.`;
-
-  async function ensureSession() {
-    if (session) return session;
-    sdk = await import(AI_SDK);
-    const ai = sdk.getAI(app, { backend: new sdk.GoogleAIBackend() });
-    const model = sdk.getGenerativeModel(ai, { model: AI_MODEL, systemInstruction: SYSTEM, tools: declarations(), generationConfig: { maxOutputTokens: AI_MAX_OUTPUT_TOKENS, temperature: 0.2 } });
-    session = model.startChat();
-    return session;
-  }
-
-  function addMsg(who, text) {
-    const list = $('#ai-msgs', box);
-    const d = document.createElement('div');
-    d.className = `ai-msg ai-${who}`;
-    d.textContent = text;
-    list.appendChild(d);
-    list.scrollTop = list.scrollHeight;
-    return d;
-  }
-
-  async function ask(text) {
-    if (busy) return;
-    if (!IS_CONFIGURED) { addMsg('bot', 'The assistant needs the real Firebase connection. It is switched off in demo mode.'); return; }
-    if (used() >= AI_MAX_MESSAGES_PER_DAY) { addMsg('bot', `The daily limit of ${AI_MAX_MESSAGES_PER_DAY} questions on this device is used up. Raise AI_MAX_MESSAGES_PER_DAY in features.js if you need more.`); return; }
-    busy = true;
-    addMsg('me', text);
-    const wait = addMsg('bot', 'Thinking...');
-    $('#ai-send', box).disabled = true;
-    try {
-      const chat = await ensureSession();
-      bump();
-      let res = await chat.sendMessage(text);
-      for (let round = 0; round < AI_MAX_TOOL_ROUNDS; round++) {
-        const calls = res.response.functionCalls ? res.response.functionCalls() : [];
-        if (!calls || !calls.length) break;
-        const parts = [];
-        for (const c of calls) {
-          let out;
-          try { out = TOOLS[c.name] ? await TOOLS[c.name](c.args || {}) : { error: 'Unknown function.' }; } catch (e) { out = { error: String(e && e.message ? e.message : e) }; }
-          parts.push({ functionResponse: { name: c.name, response: { result: out } } });
-        }
-        res = await chat.sendMessage(parts);
-      }
-      wait.textContent = res.response.text() || 'I could not find an answer to that.';
-      $('#ai-msgs', box).scrollTop = 1e9;
-    } catch (e) {
-      session = null;
-      const msg = String(e && e.message ? e.message : e);
-      wait.textContent = /quota|429|rate/i.test(msg) ? 'The AI quota is used up for now. Try again later or check the Firebase AI Logic quota.' :
-        /permission|403|API has not been used|disabled|not enabled/i.test(msg) ? 'Firebase AI Logic is not switched on for this project. Open the Firebase console, go to AI Logic and press Get started, then try again.' :
-        /not found|404|deprecated/i.test(msg) ? `The model ${AI_MODEL} was not accepted. Change AI_MODEL at the top of features.js to a model listed in the Firebase AI Logic documentation.` :
-        'The assistant could not answer: ' + msg.slice(0, 200);
-    }
-    busy = false;
-    $('#ai-send', box).disabled = false;
-  }
-
-  function mount() {
-    if (box) return;
-    box = document.createElement('div');
-    box.id = 'ai-box';
-    box.className = 'ai-box';
-    box.innerHTML = `<button type="button" class="ai-fab" id="ai-fab" aria-expanded="false" aria-controls="ai-panel">Ask AI</button>
-      <div class="ai-panel" id="ai-panel" hidden role="dialog" aria-label="AI assistant">
-        <div class="ai-head"><b>AI assistant</b><span class="muted small">admin only</span><button type="button" class="icon-btn" id="ai-x" aria-label="Close">&times;</button></div>
-        <div class="ai-msgs" id="ai-msgs" aria-live="polite"></div>
-        <div class="ai-chips">${['Summarise the school', 'Who is missing required subjects?', 'What did teachers do this week?', 'Exams in the next 14 days'].map((q) => `<button type="button" class="chip ai-q">${esc(q)}</button>`).join('')}</div>
-        <form class="ai-form" id="ai-form"><input id="ai-in" class="cell-input" placeholder="Ask about students, teachers, exams..." autocomplete="off" maxlength="400"><button type="submit" class="btn btn-primary" id="ai-send">Send</button></form>
-        <div class="ai-note muted small">Answers come from the data loaded in the app, at most ${AI_MAX_ROWS_PER_ANSWER} rows per look-up. Check important facts. ${AI_MAX_MESSAGES_PER_DAY} questions a day on this device.</div>
-      </div>`;
-    document.body.appendChild(box);
-    const panel = $('#ai-panel', box), fab = $('#ai-fab', box);
-    const toggle = (open) => { panel.hidden = !open; fab.setAttribute('aria-expanded', String(open)); if (open) { if (!$('#ai-msgs', box).children.length) addMsg('bot', IS_CONFIGURED ? 'Ask me about students, subject assignments, exams, the calendar or what teachers have done. I read only the data already in the app.' : 'The assistant is switched off in demo mode because it needs the Firebase connection.'); $('#ai-in', box).focus(); } };
-    fab.addEventListener('click', () => toggle(panel.hidden));
-    $('#ai-x', box).addEventListener('click', () => toggle(false));
-    $('#ai-form', box).addEventListener('submit', (e) => { e.preventDefault(); const i = $('#ai-in', box); const t = i.value.trim(); if (!t) return; i.value = ''; ask(t); });
-    box.addEventListener('click', (e) => { const q = e.target.closest('.ai-q'); if (q) ask(q.textContent); });
-  }
-
-  const sync = () => {
-    if (isAdmin()) mount();
-    if (box) box.hidden = !isAdmin();
-    if (box && !isAdmin()) session = null;
-  };
-  setInterval(sync, 1200);
-  sync();
-  void toast; void fullName; void uniq;
 }
